@@ -3,11 +3,13 @@ import { View, Text, TouchableOpacity, StyleSheet } from 'react-native';
 import { colors, radius, spacing, typography } from '../theme/theme';
 import FormField from './FormField';
 import Button from './Button';
+import { fieldDefault } from '../utils/formTransforms';
+import { todayIso } from '../utils/dateUtils';
 
 function buildEmptyItem(itemFields) {
   const item = {};
   itemFields.forEach(f => {
-    item[f.name] = f.default ?? (f.type === 'boolean' ? false : f.type === 'array' ? [] : '');
+    item[f.name] = fieldDefault(f) ?? (f.type === 'boolean' ? false : f.type === 'array' ? [] : '');
   });
   return item;
 }
@@ -15,8 +17,18 @@ function buildEmptyItem(itemFields) {
 export default function ArrayField({ field, value, onChange }) {
   const items = value ?? [];
 
-  const updateItem = (index, name, val) => {
-    const next = items.map((item, i) => (i === index ? { ...item, [name]: val } : item));
+  // `extra` = other fields of the row to set at the same time (auto-fill from a picked record).
+  const updateItem = (index, name, val, extra) => {
+    const next = items.map((item, i) => {
+      if (i !== index) return item;
+      const updated = { ...item, ...(extra || {}), [name]: val };
+      // e.g. 'updateDate': the row shows today as soon as it is edited.
+      // Compare ids so a relation only resolving its label (on load) doesn't count as an edit.
+      const before = item[name]?.id ?? item[name];
+      const after = val?.id ?? val;
+      if (field.stampOnChange && before !== after) updated[field.stampOnChange] = todayIso();
+      return updated;
+    });
     onChange(next);
   };
 
@@ -42,8 +54,9 @@ export default function ArrayField({ field, value, onChange }) {
               <Text style={styles.indexText}>{index + 1}</Text>
             </View>
             <Text style={styles.cardTitle}>
-              {field.itemLabel ?? 'Item'} {index + 1}
+              {field.itemTitle?.(item) || `${field.itemLabel ?? 'Item'} ${index + 1}`}
             </Text>
+            {field.fixedRows ? null : (
             <TouchableOpacity
               onPress={() => removeItem(index)}
               hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
@@ -52,6 +65,7 @@ export default function ArrayField({ field, value, onChange }) {
               accessibilityLabel={`Remove item ${index + 1}`}>
               <Text style={styles.removeText}>Remove</Text>
             </TouchableOpacity>
+            )}
           </View>
 
           {field.itemFields.map(subField => (
@@ -59,19 +73,24 @@ export default function ArrayField({ field, value, onChange }) {
               key={subField.name}
               field={subField}
               value={item[subField.name]}
-              onChange={val => updateItem(index, subField.name, val)}
+              formValues={item}
+              onChange={(val, extra) => updateItem(index, subField.name, val, extra)}
             />
           ))}
         </View>
       ))}
 
-      <Button
-        title={`+ Add ${field.itemLabel ?? 'Item'}`}
-        variant="outline"
-        size="sm"
-        onPress={addItem}
-        style={styles.addBtn}
-      />
+      {field.description ? <Text style={styles.description}>{field.description}</Text> : null}
+
+      {field.fixedRows ? null : (
+        <Button
+          title={`+ Add ${field.itemLabel ?? 'Item'}`}
+          variant="outline"
+          size="sm"
+          onPress={addItem}
+          style={styles.addBtn}
+        />
+      )}
     </View>
   );
 }
@@ -90,6 +109,11 @@ const styles = StyleSheet.create({
     ...typography.captionBold,
     color: colors.text,
     fontSize: 13,
+  },
+  description: {
+    ...typography.caption,
+    color: colors.textMuted,
+    marginBottom: spacing.xs,
   },
   counter: {
     ...typography.caption,

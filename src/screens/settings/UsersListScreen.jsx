@@ -13,6 +13,7 @@ import HeaderActionButton from '../../components/HeaderActionButton';
 import SearchBar from '../../components/SearchBar';
 import { EmptyState, ErrorBanner } from '../../components/Feedback';
 import { useAuth } from '../../context/AuthContext';
+import { isManagementUser } from '../../utils/access';
 import { colors, radius, spacing, typography, shadows } from '../../theme/theme';
 
 const MODULE_CONFIG = [
@@ -31,16 +32,7 @@ const ACCESS_LEVEL_COLORS = {
 
 export default function UsersListScreen({ navigation }) {
   const { user: currentUser } = useAuth();
-  const isManagement = Boolean(
-    currentUser?.role === 'admin' ||
-    currentUser?.role === 'company_admin' ||
-    currentUser?.role === 'management' ||
-    currentUser?.userType === 'company_admin' ||
-    (currentUser?.accessRights &&
-      Object.values(currentUser.accessRights).some(
-        val => String(val).toLowerCase() === 'management',
-      )),
-  );
+  const isManagement = isManagementUser(currentUser);
 
   const [users, setUsers] = useState([]);
   const [loading, setLoading] = useState(true);

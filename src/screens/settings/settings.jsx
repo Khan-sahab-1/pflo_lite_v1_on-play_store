@@ -4,30 +4,19 @@ import ScreenContainer from '../../components/ScreenContainer';
 import ListRow from '../../components/ListRow';
 import { getEntity, SETTINGS_MENU } from '../../config/entities';
 import { useAuth } from '../../context/AuthContext';
+import { canAccessEntity } from '../../utils/access';
 import { colors, radius, spacing, typography } from '../../theme/theme';
 
 export default function SettingsScreen({ navigation }) {
   const { user } = useAuth();
 
-  // User is management if admin, company_admin, or any module has management level
-  const isManagement = Boolean(
-    user?.isAdmin ||
-    user?.role === 'admin' ||
-    user?.role === 'company_admin' ||
-    user?.role === 'management' ||
-    user?.userType === 'company_admin' ||
-    (user?.accessRights &&
-      Object.values(user.accessRights).some(
-        val => String(val).toLowerCase() === 'management',
-      )),
-  );
-
   const sections = (SETTINGS_MENU || [])
     .map(section => {
-      let items = (section.data || []).map(getEntity).filter(Boolean);
-      if (!isManagement) {
-        items = items.filter(item => item.key !== 'users');
-      }
+      // Users & Access only for management; other entities by module access.
+      const items = (section.data || [])
+        .map(getEntity)
+        .filter(Boolean)
+        .filter(item => canAccessEntity(user, item.key));
       return {
         ...section,
         data: items,

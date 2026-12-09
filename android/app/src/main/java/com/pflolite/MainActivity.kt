@@ -1,4 +1,4 @@
-package com.masterdataapp
+package com.pflolite
 
 import com.facebook.react.ReactActivity
 import com.facebook.react.ReactActivityDelegate

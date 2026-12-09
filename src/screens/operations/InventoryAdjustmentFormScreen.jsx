@@ -55,10 +55,7 @@ export default function InventoryAdjustmentFormScreen({ navigation }) {
         const today = new Date().toISOString().slice(0, 10);
         setInventoryDate(today);
 
-        // Reference default: YYYY/XXXX
-        const year = today.slice(0, 4);
-        const randomNum = Math.floor(100 + Math.random() * 900);
-        setReference(`${year}/${randomNum}`);
+        // Reference is left empty: the server assigns the next INV/YYYY/NNNNN number.
 
         // Fetch warehouses for this company
         const whRes = await createCrudApi('/warehouses').list({
@@ -363,8 +360,8 @@ export default function InventoryAdjustmentFormScreen({ navigation }) {
               name: 'reference',
               label: 'Inventory Reference',
               type: 'text',
-              placeholder: 'e.g. 2026/001',
-              required: true,
+              placeholder: 'Auto (e.g. INV/2026/00001)',
+              required: false,
             }}
             value={reference}
             onChange={setReference}

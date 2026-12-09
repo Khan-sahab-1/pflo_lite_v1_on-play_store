@@ -14,6 +14,7 @@ import { colors, radius, spacing, typography } from '../theme/theme';
 import SearchBar from './SearchBar';
 import { LoadingOverlay, EmptyState } from './Feedback';
 import ProductStockModal from './ProductStockModal';
+import { capitalizeWords } from '../utils/textFormat';
 
 /**
  * Modal list picker.
@@ -30,6 +31,10 @@ export default function PickerModal({
   options,
   relation,
   params,
+  // Static mode only: lets the user pick the typed search text when it isn't listed.
+  allowCustom = false,
+  // Hide the "Clear" button (for required fields).
+  hideClear = false,
 }) {
   const [search, setSearch] = useState('');
   const [items, setItems] = useState(options ?? []);
@@ -98,8 +103,14 @@ export default function PickerModal({
             (secondary ? record[secondary] : null) ||
             record.name ||
             record.id;
-          const prefix = record.code || record.codePrefix;
-          const label = prefix && prefix !== baseName ? `[${prefix}] ${baseName}` : baseName;
+          const prefix = entity.hideCodeInLabel ? null : record.code || record.codePrefix;
+          const shownName = entity.capitalizeLabel ? capitalizeWords(baseName) : baseName;
+          // Skip the "[code]" prefix when the name already starts with it (e.g. UQC "BAG-BAGS").
+          const hasPrefix = prefix && !String(baseName).toUpperCase().startsWith(String(prefix).toUpperCase());
+          const base = hasPrefix ? `[${prefix}] ${shownName}` : shownName;
+          // e.g. taxes: "GST 18% (Sale)" vs "GST 18% (Purchase)", which share one name.
+          const suffix = typeof entity.labelSuffix === 'function' ? entity.labelSuffix(record) : null;
+          const label = suffix ? `${base} (${suffix})` : base;
           return {
             value: record.id,
             label,
@@ -123,6 +134,19 @@ export default function PickerModal({
     }
   }, [visible, search, relation, loadRelation, options]);
 
+  const typed = search.trim();
+  const customOption =
+    allowCustom &&
+    !relation &&
+    typed &&
+    !(options ?? []).some(
+      o =>
+        String(o.label).toLowerCase() === typed.toLowerCase() ||
+        String(o.value).toLowerCase() === typed.toLowerCase(),
+    )
+      ? { value: typed, label: `Use “${typed}”`, custom: true }
+      : null;
+
   const filteredStatic =
     !relation && search
       ? (options ?? []).filter(o => o.label.toLowerCase().includes(search.toLowerCase()))
@@ -137,17 +161,22 @@ export default function PickerModal({
       <SafeAreaView style={styles.safe} edges={['top', 'bottom', 'left', 'right']}>
         {/* Header */}
         <View style={styles.header}>
-          <TouchableOpacity
-            onPress={() => {
-              onSelect({ value: null, label: null, record: null });
-              onClose();
-            }}
-            hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
-            style={styles.clearHeaderBtnWrap}
-            accessibilityRole="button"
-            accessibilityLabel="Clear selection">
-            <Text style={styles.clearHeaderBtn}>Clear</Text>
-          </TouchableOpacity>
+          {hideClear ? (
+            // Keeps the title centred when there's no Clear button.
+            <View style={styles.clearHeaderBtnWrap} />
+          ) : (
+            <TouchableOpacity
+              onPress={() => {
+                onSelect({ value: null, label: null, record: null });
+                onClose();
+              }}
+              hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+              style={styles.clearHeaderBtnWrap}
+              accessibilityRole="button"
+              accessibilityLabel="Clear selection">
+              <Text style={styles.clearHeaderBtn}>Clear</Text>
+            </TouchableOpacity>
+          )}
           <Text style={styles.headerTitle}>{title}</Text>
           <TouchableOpacity
             onPress={onClose}
@@ -170,8 +199,14 @@ export default function PickerModal({
           <LoadingOverlay full />
         ) : (
           <FlatList
-            data={relation ? items : filteredStatic}
-            keyExtractor={item => String(item.value)}
+            data={
+              relation
+                ? items
+                : customOption
+                  ? [customOption, ...filteredStatic]
+                  : filteredStatic
+            }
+            keyExtractor={item => (item.custom ? '__custom__' : String(item.value))}
             contentContainerStyle={styles.listContent}
             keyboardShouldPersistTaps="handled"
             ListEmptyComponent={
@@ -194,8 +229,13 @@ export default function PickerModal({
                     onClose();
                   }}>
                   <View style={styles.rowContent}>
-                    <Text style={[styles.rowLabel, isSelected && styles.rowLabelSelected]}>
-                      {item.label}
+                    <Text
+                      style={[
+                        styles.rowLabel,
+                        isSelected && styles.rowLabelSelected,
+                        item.custom && styles.rowLabelCustom,
+                      ]}>
+                      {item.custom ? `✏️ ${item.label}` : item.label}
                     </Text>
                     {item.record?.sku ? (
                       <Text style={styles.rowSubLabel}>SKU: {item.record.sku}</Text>
@@ -235,6 +275,10 @@ export default function PickerModal({
 }
 
 const styles = StyleSheet.create({
+  rowLabelCustom: {
+    color: colors.primary,
+    fontStyle: 'italic',
+  },
   safe: {
     flex: 1,
     backgroundColor: colors.background,

@@ -197,6 +197,27 @@ export default function Purchasedeshboard() {
         </View>
       </Touchable>
 
+      {/* Module 3: Debit Notes (vendor refunds) */}
+      {/* <Touchable
+        onPress={() => navigation.navigate(navigationScreen.VENDORS_BILLS, { mode: 'debit' })}
+        label=""
+        style={styles.moduleCardOuter}>
+        <View style={[styles.moduleCard, shadows.sm]}>
+          <View style={[styles.iconBox, { backgroundColor: '#FFF7EC' }]}>
+            <Text style={styles.iconEmoji}>↩️</Text>
+          </View>
+          <View style={styles.moduleInfo}>
+            <View style={styles.moduleTitleRow}>
+              <Text style={styles.moduleTitle}>Debit Notes</Text>
+            </View>
+            <Text style={styles.moduleDesc}>
+              Vendor refunds against bills: draft, confirm (Dispatch), validate.
+            </Text>
+          </View>
+          <Text style={styles.chevron}>›</Text>
+        </View>
+      </Touchable> */}
+
       {/* Master Data Section */}
       <Text style={[styles.sectionHeading, { marginTop: spacing.lg }]}>MASTER DATA</Text>
 
@@ -227,13 +248,13 @@ export default function Purchasedeshboard() {
       </Touchable>
 
       {/* Flow Information Banner */}
-      <View style={styles.flowBanner}>
+      {/* <View style={styles.flowBanner}>
         <Text style={styles.flowBannerTitle}>⚡ Integrated Inventory & Accounting Flow:</Text>
         <Text style={styles.flowStepText}>1. PO Created with Vendor, Receiving Warehouse & Items</Text>
         <Text style={styles.flowStepText}>2. Approve PO ➔ Generates Vendor Bill & Stock Receipt (WH/IN/...)</Text>
         <Text style={styles.flowStepText}>3. Receive Goods ➔ Validates stock.moves & updates Stock Quants</Text>
         <Text style={styles.flowStepText}>4. Validate Bill & Pay ➔ Posts Balanced Ledger & Reconciles</Text>
-      </View>
+      </View> */}
     </ScrollView>
   );
 }

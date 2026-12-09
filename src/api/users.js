@@ -5,6 +5,13 @@ export const usersApi = {
     const { data } = await client.get('/users', { params });
     return data; // { data, total, page, limit, totalPages }
   },
+  /** Company users who can be picked as a reporting manager. */
+  getManagers: async excludeId => {
+    const { data } = await client.get('/users/managers', {
+      params: excludeId ? { excludeId } : {},
+    });
+    return Array.isArray(data) ? data : data?.data || [];
+  },
   getUser: async id => {
     const { data } = await client.get(`/users/${id}`);
     return data;

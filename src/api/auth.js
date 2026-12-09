@@ -16,6 +16,11 @@ export const authApi = {
     return data; // [{ id, name, code, companyType, city, state }]
   },
 
+  getRegistrationOptions: async () => {
+    const { data } = await client.get('/companies/registration-options');
+    return data; // { companyTypes: [{ key, label }], defaultCompanyType }
+  },
+
   me: async () => {
     const { data } = await client.get('/users/me');
     return data;

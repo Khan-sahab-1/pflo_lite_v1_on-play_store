@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState, createContext, useContext } from 'r
 import {
   View,
   Animated,
-  TouchableOpacity,
+  Pressable,
   StyleSheet,
   Dimensions,
   BackHandler,
@@ -65,11 +65,19 @@ export default function SideMenu({ renderContent, children }) {
 
         {open ? (
           <View style={StyleSheet.absoluteFill} pointerEvents="box-none">
+            {/* Dimmed backdrop (visual only). */}
             <Animated.View
               style={[styles.overlay, { opacity: overlayOpacity }]}
-              pointerEvents={open ? 'auto' : 'none'}>
-              <TouchableOpacity style={StyleSheet.absoluteFill} activeOpacity={1} onPress={closeDrawer} />
-            </Animated.View>
+              pointerEvents="none"
+            />
+            {/* Tapping the empty area to the right of the drawer closes it. It only
+                covers that area, so it never overlaps the drawer itself. */}
+            <Pressable
+              style={styles.closeArea}
+              onPress={closeDrawer}
+              accessibilityRole="button"
+              accessibilityLabel="Close side menu"
+            />
 
             <Animated.View
               style={[styles.drawer, { transform: [{ translateX }] }]}>
@@ -85,6 +93,7 @@ export default function SideMenu({ renderContent, children }) {
 const styles = StyleSheet.create({
   root: { flex: 1 },
   overlay: { ...StyleSheet.absoluteFillObject, backgroundColor: 'rgba(0,0,0,0.4)' },
+  closeArea: { position: 'absolute', top: 0, bottom: 0, left: DRAWER_WIDTH, right: 0 },
   drawer: {
     position: 'absolute',
     top: 0,

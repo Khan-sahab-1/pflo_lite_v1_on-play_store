@@ -1,3 +1,6 @@
+import { todayIso } from '../utils/dateUtils';
+import { hsnTaxesForToday } from '../utils/hsnTaxes';
+
 /**
  * Central registry describing every Master Data entity: its REST endpoint,
  * how to render it in a list, and what fields its create/edit form has.
@@ -9,9 +12,46 @@
  *   select                -> static options: [{ value, label }]
  *   relation               -> picks one record from another entity (stores id)
  *   multiselect-relation    -> picks many records from another entity (stores id[])
- *   text-array              -> comma separated free text, stored as string[]
+ *   text-array              -> free-text tags (Enter / comma adds a chip), stored as string[]
  *   array                   -> repeatable group of sub-fields (itemFields), stored as object[]
+ *
+ * Optional field keys:
+ *   visibleIf(values) -> boolean   hide the field unless this returns true
+ *   params                          extra query params for relation pickers
+ *   clearable                       (select) show ✕ to clear an optional choice
+ *   readOnly                        display only (e.g. auto-filled); `suffix` is appended to the value
+ *   fill(record)                    (relation) values for sibling fields when a record is picked
+ *   default                         a value, or a function evaluated per form (e.g. todayIso)
+ * Optional array-field keys:
+ *   stampOnChange                   sub-field set to today whenever a row is edited
+ *   tab                             id of the entity tab the field belongs to (see `tabs`);
+ *                                   fields without a tab render above the tab bar
+ * Optional entity keys:
+ *   tabs: [{ key, label }]          split the form into tabs (Odoo-style notebook)
+ *   sendNullWhenCleared             on edit, send null for emptied optional fields
+ *                                   so the server clears them (instead of omitting them)
+ *   hasImage                        show the image picker on the form and thumbnails in the list
+ *   listSubtitle(item)              custom second line for the list row
  */
+
+/**
+ * Country → State → City dropdowns. Values are stored as plain names.
+ * Changing a parent clears its children (`clears`, handled in EntityFormScreen).
+ */
+function addressGeoFields({ defaultCountry } = {}) {
+  return [
+    {
+      name: 'country',
+      label: 'Country',
+      type: 'geo',
+      geo: 'country',
+      default: defaultCountry,
+      clears: ['state', 'city'],
+    },
+    { name: 'state', label: 'State', type: 'geo', geo: 'state', clears: ['city'] },
+    { name: 'city', label: 'City', type: 'geo', geo: 'city' },
+  ];
+}
 
 export const ENTITIES = {
   'product-categories': {
@@ -22,6 +62,7 @@ export const ENTITIES = {
     icon: '📁',
     primaryField: 'name',
     secondaryField: 'completeName',
+    sendNullWhenCleared: true, // an emptied Prefix / Sequence is cleared on the server
     fields: [
       { name: 'name', label: 'Name', type: 'text', required: true },
       {
@@ -30,6 +71,24 @@ export const ENTITIES = {
         type: 'relation',
         relation: 'product-categories',
       },
+      // Product reference sequence (Odoo): products of this category get
+      // "<Display Code>/<next number>" as Internal Reference.
+      {
+        name: 'prefixSequence',
+        label: 'Prefix',
+        type: 'text',
+        placeholder: 'e.g. FLT (max 5)',
+        autoCapitalize: 'characters',
+      },
+      {
+        name: 'sequenceCode',
+        label: 'Sequence',
+        type: 'text',
+        placeholder: 'e.g. 1000 (digits, max 6)',
+        // Only the top category holds the counter.
+        visibleIf: values => !values.parentId?.id,
+      },
+      { name: 'categSeqCode', label: 'Display Code', type: 'text', readOnly: true, placeholder: 'Set after save' },
     ],
   },
 
@@ -40,7 +99,21 @@ export const ENTITIES = {
     singular: 'UoM Category',
     icon: '📏',
     primaryField: 'name',
-    fields: [{ name: 'name', label: 'Name', type: 'text', required: true }],
+    capitalizeLabel: true,
+    fields: [{ name: 'name', label: 'Name', type: 'text', required: true, placeholder: 'e.g. Weight' }],
+  },
+
+  uqcs: {
+    key: 'uqcs',
+    endpoint: '/uqcs',
+    title: 'UQC',
+    singular: 'UQC',
+    icon: '🔖',
+    primaryField: 'name', // "KGS-KILOGRAMS"
+    fields: [
+      { name: 'code', label: 'UQC Code', type: 'text', required: true, placeholder: 'e.g. KGS' },
+      { name: 'description', label: 'Description', type: 'text', required: true, placeholder: 'e.g. KILOGRAMS' },
+    ],
   },
 
   uoms: {
@@ -50,10 +123,9 @@ export const ENTITIES = {
     singular: 'Unit of Measure',
     icon: '⚖️',
     primaryField: 'name',
-    secondaryField: 'code',
+    capitalizeLabel: true,
     fields: [
-      { name: 'name', label: 'Name', type: 'text', required: true },
-      { name: 'code', label: 'Code', type: 'text', placeholder: 'e.g. kg' },
+      { name: 'name', label: 'Name', type: 'text', required: true, placeholder: 'e.g. KG', autoCapitalize: 'characters' },
       {
         name: 'categoryId',
         label: 'UoM Category',
@@ -62,18 +134,40 @@ export const ENTITIES = {
         required: true,
       },
       {
+        name: 'uqcId',
+        label: 'UQC Name',
+        type: 'relation',
+        relation: 'uqcs',
+        placeholder: 'Select UQC (e.g. KGS-KILOGRAMS)',
+      },
+      {
         name: 'uomType',
         label: 'Type',
         type: 'select',
         options: [
-          { value: 'reference', label: 'Reference' },
-          { value: 'bigger', label: 'Bigger' },
-          { value: 'smaller', label: 'Smaller' },
+          { value: 'reference', label: 'Reference unit of this category (factor = 1)' },
+          { value: 'bigger', label: 'Bigger than the reference unit' },
+          { value: 'smaller', label: 'Smaller than the reference unit' },
         ],
         default: 'reference',
       },
-      { name: 'factor', label: 'Factor (vs. reference unit)', type: 'number', default: 1 },
-      { name: 'rounding', label: 'Rounding', type: 'number', default: 0.01 },
+      {
+        // Reference unit's factor is always 1 (set by the server), so it's hidden.
+        name: 'factor',
+        label: 'Ratio: reference units in 1 of this unit',
+        type: 'number',
+        default: 1,
+        required: true,
+        visibleIf: values => values.uomType && values.uomType !== 'reference',
+        placeholder: 'Bigger: e.g. Dozen = 12 · Smaller: e.g. Gram = 0.001',
+      },
+      {
+        name: 'rounding',
+        label: 'Rounding Precision',
+        type: 'number',
+        default: 0.01,
+        placeholder: '1 = whole numbers, 0.01 = two decimals',
+      },
     ],
   },
 
@@ -85,31 +179,26 @@ export const ENTITIES = {
     icon: '📦',
     primaryField: 'name',
     secondaryField: 'sku',
+    hasImage: true,
+    sendNullWhenCleared: true,
+    // Odoo product form notebook.
+    tabs: [
+      { key: 'general', label: 'General' },
+      { key: 'inventory', label: 'Inventory' },
+      { key: 'accounting', label: 'Accounting' },
+    ],
     fields: [
-      { name: 'name', label: 'Name', type: 'text', required: true },
-      { name: 'sku', label: 'SKU / Internal Reference', type: 'text' },
-      { name: 'barcode', label: 'Barcode', type: 'text' },
-      {
-        name: 'tracking',
-        label: 'Tracking (Traceability)',
-        type: 'select',
-        options: [
-          { value: 'none', label: 'No Tracking' },
-          { value: 'lot', label: 'By Lots' },
-          { value: 'serial', label: 'By Unique Serial Number' },
-        ],
-        default: 'none',
-      },
-      {
-        name: 'lotNumber',
-        label: 'Lot / Serial Number',
-        type: 'text',
-        placeholder: 'e.g. LOT-2026-001 or SN-88231',
-      },
+      // ── Header (above the tabs, like Odoo) ──
+      { name: 'name', label: 'Product Name', type: 'text', required: true },
+      { name: 'canBeSold', label: 'Can be Sold', type: 'boolean', default: true },
+      { name: 'canBePurchased', label: 'Can be Purchased', type: 'boolean', default: true },
+
+      // ── General Information ──
       {
         name: 'type',
         label: 'Product Type',
         type: 'select',
+        tab: 'general',
         options: [
           { value: 'goods', label: 'Goods (storable)' },
           { value: 'consumable', label: 'Consumable' },
@@ -122,33 +211,154 @@ export const ENTITIES = {
         label: 'Product Category',
         type: 'relation',
         relation: 'product-categories',
+        tab: 'general',
       },
-      { name: 'uomId', label: 'Unit of Measure', type: 'relation', relation: 'uoms', required: true },
+      {
+        name: 'sku',
+        label: 'Internal Reference',
+        type: 'text',
+        tab: 'general',
+        placeholder: 'Blank = auto from category sequence',
+      },
+      { name: 'barcode', label: 'Barcode', type: 'text', tab: 'general', hidden: true }, // hidden for now
+      {
+        name: 'hsnCodeId',
+        label: 'HSN / SAC Code',
+        type: 'relation',
+        relation: 'hsn-codes',
+        tab: 'general',
+        params: { active: true, strict: true },
+        description: 'Taxes are applied automatically from the HSN Master',
+        // HSN → taxes in effect today (latest From Date per scope).
+        fill: hsn => hsnTaxesForToday(hsn),
+      },
+      { name: 'uomId', label: 'Unit of Measure', type: 'relation', relation: 'uoms', required: true, tab: 'general' },
       {
         name: 'purchaseUomId',
         label: 'Purchase UoM',
         type: 'relation',
         relation: 'uoms',
+        placeholder: 'Same as Unit of Measure',
+        tab: 'general',
       },
-      { name: 'salesPrice', label: 'Sales Price', type: 'number', default: 0 },
-      { name: 'costPrice', label: 'Cost Price', type: 'number', default: 0 },
+      { name: 'salesPrice', label: 'Sales Price', type: 'number', default: 0, tab: 'general' },
       {
         name: 'salesTaxIds',
-        label: 'Sales Taxes',
+        label: 'Customer Taxes',
         type: 'multiselect-relation',
         relation: 'taxes',
+        params: { typeTaxUse: 'sale', strict: true },
+        tab: 'general',
+        hidden: true, // not shown for now; still filled from the HSN code and saved
+      },
+      { name: 'costPrice', label: 'Cost', type: 'number', default: 0, tab: 'general' },
+      { name: 'description', label: 'Internal Notes', type: 'textarea', tab: 'general' },
+
+      // ── Sales ──
+      {
+        name: 'invoicePolicy',
+        label: 'Invoicing Policy',
+        type: 'select',
+        tab: 'sales',
+        hidden: true, // Sales tab hidden for now; default still saved
+        options: [
+          { value: 'order', label: 'Ordered quantities' },
+          { value: 'delivery', label: 'Delivered quantities' },
+        ],
+        default: 'order',
       },
       {
+        name: 'descriptionSale',
+        label: 'Sales Description',
+        type: 'textarea',
+        tab: 'sales',
+        hidden: true,
+        placeholder: 'This note is added to sales orders and invoices',
+      },
+
+      // ── Purchase ──
+      {
         name: 'purchaseTaxIds',
-        label: 'Purchase Taxes',
+        label: 'Vendor Taxes',
         type: 'multiselect-relation',
         relation: 'taxes',
+        params: { typeTaxUse: 'purchase', strict: true },
+        tab: 'purchase',
+        hidden: true, // Purchase tab hidden for now; still filled from the HSN code and saved
       },
-      { name: 'canBeSold', label: 'Can be Sold', type: 'boolean', default: true },
-      { name: 'canBePurchased', label: 'Can be Purchased', type: 'boolean', default: true },
-      { name: 'weight', label: 'Weight', type: 'number' },
-      { name: 'volume', label: 'Volume', type: 'number' },
-      { name: 'description', label: 'Description', type: 'textarea' },
+      {
+        name: 'purchaseMethod',
+        label: 'Control Policy',
+        type: 'select',
+        tab: 'purchase',
+        hidden: true,
+        options: [
+          { value: 'purchase', label: 'On ordered quantities' },
+          { value: 'receive', label: 'On received quantities' },
+        ],
+        default: 'receive',
+      },
+      {
+        name: 'descriptionPurchase',
+        label: 'Purchase Description',
+        type: 'textarea',
+        tab: 'purchase',
+        hidden: true,
+        placeholder: 'This note is added to purchase orders',
+      },
+
+      // ── Inventory ──
+      {
+        // Like Odoo, only storable goods can be tracked by lot / serial.
+        name: 'tracking',
+        label: 'Tracking (Traceability)',
+        type: 'select',
+        tab: 'inventory',
+        hidden: true, // Traceability hidden for now; default 'none' still saved
+        options: [
+          { value: 'none', label: 'No Tracking' },
+          { value: 'lot', label: 'By Lots' },
+          { value: 'serial', label: 'By Unique Serial Number' },
+        ],
+        default: 'none',
+        visibleIf: values => (values.type ?? 'goods') === 'goods',
+      },
+      {
+        name: 'lotNumber',
+        label: 'Lot / Serial Number',
+        type: 'text',
+        tab: 'inventory',
+        placeholder: 'e.g. LOT-2026-001 or SN-88231',
+        hidden: true, // goes with Tracking
+        visibleIf: values => !!values.tracking && values.tracking !== 'none',
+      },
+      { name: 'weight', label: 'Weight (kg)', type: 'number', tab: 'inventory' },
+      { name: 'volume', label: 'Volume (m³)', type: 'number', tab: 'inventory' },
+      { name: 'saleDelay', label: 'Customer Lead Time (days)', type: 'number', default: 0, tab: 'inventory' },
+      {
+        name: 'descriptionPicking',
+        label: 'Description for Receipts / Deliveries',
+        type: 'textarea',
+        tab: 'inventory',
+      },
+
+      // ── Accounting ──
+      {
+        name: 'incomeAccountId',
+        label: 'Income Account',
+        type: 'relation',
+        relation: 'account-accounts',
+        tab: 'accounting',
+        placeholder: 'From product category',
+      },
+      {
+        name: 'expenseAccountId',
+        label: 'Expense Account',
+        type: 'relation',
+        relation: 'account-accounts',
+        tab: 'accounting',
+        placeholder: 'From product category',
+      },
     ],
   },
 
@@ -201,8 +411,7 @@ export const ENTITIES = {
       { name: 'name', label: 'Name', type: 'text', required: true },
       { name: 'code', label: 'Code', type: 'text', required: true, placeholder: 'e.g. WH1' },
       { name: 'address', label: 'Address', type: 'text' },
-      { name: 'city', label: 'City', type: 'text' },
-      { name: 'country', label: 'Country', type: 'text' },
+      ...addressGeoFields({ defaultCountry: 'India' }),
       { name: 'phone', label: 'Phone', type: 'text' },
     ],
   },
@@ -299,25 +508,22 @@ export const ENTITIES = {
     icon: '🧾',
     primaryField: 'name',
     secondaryField: 'amount',
+    // Sale and purchase taxes often share a name ("GST 18%"); show which one it is in pickers.
+    labelSuffix: tax =>
+      ({ sale: 'Sale', purchase: 'Purchase', none: 'None' })[tax?.typeTaxUse] || null,
+    sendNullWhenCleared: true,
+    tabs: [
+      { key: 'definition', label: 'Definition' },
+      { key: 'advanced', label: 'Advanced Options' },
+    ],
     fields: [
-      { name: 'name', label: 'Name', type: 'text', required: true },
-      { name: 'code', label: 'Code', type: 'text' },
-      {
-        name: 'amountType',
-        label: 'Amount Type',
-        type: 'select',
-        options: [
-          { value: 'percent', label: 'Percentage' },
-          { value: 'fixed', label: 'Fixed amount' },
-          { value: 'group', label: 'Group of taxes' },
-        ],
-        default: 'percent',
-      },
-      { name: 'amount', label: 'Amount', type: 'number', required: true },
+      // ── Header ──
+      { name: 'name', label: 'Tax Name', type: 'text', required: true, placeholder: 'e.g. GST 18%' },
       {
         name: 'typeTaxUse',
-        label: 'Applies To',
+        label: 'Tax Scope',
         type: 'select',
+        required: true,
         options: [
           { value: 'sale', label: 'Sales' },
           { value: 'purchase', label: 'Purchases' },
@@ -325,9 +531,156 @@ export const ENTITIES = {
         ],
         default: 'sale',
       },
-      { name: 'priceIncluded', label: 'Included in Price', type: 'boolean', default: false },
-      { name: 'sequence', label: 'Sequence', type: 'number', default: 10 },
+      {
+        name: 'incomeAccountId',
+        label: 'Income Account',
+        type: 'relation',
+        relation: 'account-accounts',
+      },
+
+      // ── Definition tab ──
+      {
+        name: 'amountType',
+        label: 'Tax Computation',
+        type: 'select',
+        required: true,
+        tab: 'definition',
+        options: [
+          { value: 'percent', label: 'Percentage of Price' },
+          { value: 'fixed', label: 'Fixed' },
+          { value: 'group', label: 'Group of Taxes' },
+        ],
+        default: 'percent',
+      },
+      { name: 'amount', label: 'Amount', type: 'number', required: true, tab: 'definition' },
+      {
+        name: 'childrenTaxIds',
+        label: 'Child Taxes',
+        type: 'multiselect-relation',
+        relation: 'taxes',
+        tab: 'definition',
+        visibleIf: v => v.amountType === 'group',
+        description: 'Group of Taxes: e.g. GST 18% = CGST 9% + SGST 9% (same Tax Scope)',
+      },
+      {
+        name: 'taxAccountId',
+        label: 'Tax Account',
+        type: 'relation',
+        relation: 'account-accounts',
+        tab: 'definition',
+        description: 'Account the tax amount is posted to',
+      },
+
+      // ── Advanced Options tab ──
+      {
+        name: 'taxGroup',
+        label: 'Tax Group',
+        type: 'select',
+        tab: 'advanced',
+        clearable: true,
+        description: 'CGST / SGST (same state) or IGST (other state) decides which taxes a customer or vendor gets',
+        options: [
+          { value: 'GST', label: 'GST' },
+          { value: 'CGST', label: 'CGST' },
+          { value: 'SGST', label: 'SGST' },
+          { value: 'IGST', label: 'IGST' },
+          { value: 'CESS', label: 'CESS' },
+          { value: 'TDS', label: 'TDS' },
+          { value: 'TCS', label: 'TCS' },
+          { value: 'Exempt', label: 'Exempt' },
+          { value: 'Nil Rated', label: 'Nil Rated' },
+        ],
+      },
+      { name: 'tags', label: 'Tags', type: 'text-array', tab: 'advanced', default: [] },
+      { name: 'code', label: 'Code', type: 'text', tab: 'advanced' },
+      { name: 'priceIncluded', label: 'Included in Price', type: 'boolean', default: false, tab: 'advanced' },
+      { name: 'sequence', label: 'Sequence', type: 'number', default: 10, tab: 'advanced' },
+      { name: 'description', label: 'Label on Invoices', type: 'textarea', tab: 'advanced' },
+    ],
+  },
+
+  'hsn-codes': {
+    key: 'hsn-codes',
+    endpoint: '/hsn-codes',
+    title: 'HSN Master',
+    singular: 'HSN Code',
+    icon: '🔢',
+    subtitle: 'HSN / SAC codes with their taxes',
+    primaryField: 'code',
+    secondaryField: 'description',
+    sendNullWhenCleared: true,
+    tabs: [{ key: 'taxDetails', label: 'Tax Details' }],
+    fields: [
+      { name: 'code', label: 'HSN Code', type: 'text', required: true, placeholder: 'e.g. 8481', autoCapitalize: 'characters' },
+      { name: 'createdDate', label: 'Created Date', type: 'date', required: true, default: todayIso },
       { name: 'description', label: 'Description', type: 'textarea' },
+      {
+        name: 'taxLines',
+        label: 'Tax Details',
+        type: 'array',
+        tab: 'taxDetails',
+        itemLabel: 'Tax',
+        default: [],
+        stampOnChange: 'updateDate',
+        itemFields: [
+          { name: 'id', type: 'hidden' }, // keeps the row's identity on edit
+          {
+            name: 'taxId',
+            label: 'Tax Name',
+            type: 'relation',
+            relation: 'taxes',
+            required: true,
+            // Picking a tax fills its type, percentage and scope (and income account, if set).
+            fill: tax => ({
+              taxType: tax.amountType,
+              percentage: Number(tax.amount),
+              taxScope: tax.typeTaxUse,
+              ...(tax.incomeAccount
+                ? { incomeAccountId: { id: tax.incomeAccount.id, label: tax.incomeAccount.name } }
+                : {}),
+            }),
+          },
+          {
+            name: 'taxType',
+            label: 'Tax Type',
+            type: 'select',
+            readOnly: true,
+            placeholder: 'Auto-filled from tax',
+            options: [
+              { value: 'percent', label: 'Percentage of Price' },
+              { value: 'fixed', label: 'Fixed' },
+              { value: 'group', label: 'Group of Taxes' },
+            ],
+          },
+          { name: 'percentage', label: 'Percentage', type: 'number', readOnly: true, suffix: '%', placeholder: 'Auto-filled from tax' },
+          {
+            name: 'taxScope',
+            label: 'Tax Scope',
+            type: 'select',
+            readOnly: true,
+            placeholder: 'Auto-filled from tax',
+            options: [
+              { value: 'sale', label: 'Sales' },
+              { value: 'purchase', label: 'Purchases' },
+              { value: 'none', label: 'None' },
+            ],
+          },
+          { name: 'fromDate', label: 'From Date', type: 'date', default: todayIso },
+          { name: 'toDate', label: 'To Date', type: 'date', description: 'Empty = open ended' },
+          { name: 'updateDate', label: 'Update Date', type: 'date', readOnly: true, default: todayIso },
+          { name: 'incomeAccountId', label: 'Income Account', type: 'relation', relation: 'account-accounts' },
+          {
+            name: 'incomeExportAccountId',
+            label: 'Income Account Export',
+            type: 'relation',
+            relation: 'account-accounts',
+            description: 'Used for Export / LUT invoices',
+          },
+          { name: 'expenseAccountId', label: 'Expense Account', type: 'relation', relation: 'account-accounts' },
+          { name: 'active', label: 'Active', type: 'boolean', default: true },
+          { name: 'inactiveFrom', label: 'In-active From', type: 'date', description: 'Set when Active is off (defaults to today)' },
+        ],
+      },
     ],
   },
 
@@ -378,7 +731,7 @@ export const ENTITIES = {
     secondaryField: 'currency',
     fields: [
       { name: 'name', label: 'Name', type: 'text', required: true },
-      { name: 'currency', label: 'Currency', type: 'text', default: 'USD' },
+      { name: 'currency', label: 'Currency', type: 'geo', geo: 'currency', default: 'USD' },
       {
         name: 'items',
         label: 'Pricing Rules',
@@ -447,21 +800,6 @@ export const ENTITIES = {
       { name: 'phone', label: 'Phone', type: 'text' },
     ],
   },
-  divisions: {
-    key: 'divisions',
-    endpoint: '/divisions',
-    title: 'Divisions',
-    singular: 'Division',
-    icon: '🏢',
-    primaryField: 'name',
-    secondaryField: 'code',
-    fields: [
-      { name: 'name', label: 'Division Name', type: 'text', required: true },
-      { name: 'code', label: 'Division Code', type: 'text', placeholder: 'e.g. Filt' },
-      { name: 'active', label: 'Active', type: 'boolean', default: true },
-    ],
-  },
-
   'account-types': {
     key: 'account-types',
     endpoint: '/account-types',
@@ -564,9 +902,9 @@ export const ENTITIES = {
       {
         name: 'currency',
         label: 'Currency',
-        type: 'text',
+        type: 'geo',
+        geo: 'currency',
         default: 'INR',
-        placeholder: 'e.g. INR, USD',
       },
       {
         name: 'reconcile',
@@ -581,28 +919,34 @@ export const ENTITIES = {
   'account-journals': {
     key: 'account-journals',
     endpoint: '/account-journals',
-    title: 'Accounting Journals',
+    title: 'Journals',
     singular: 'Journal',
     icon: '📒',
+    subtitle: 'Sale, Purchase, Returns, Cash, Bank & Payment journals',
     primaryField: 'name',
     secondaryField: 'code',
+    hideCodeInLabel: true, // pickers show "Miscellaneous", not "[MISC] Miscellaneous"
     fields: [
       { name: 'name', label: 'Journal Name', type: 'text', required: true, placeholder: 'e.g. Customer Invoices, Vendor Bills, Bank' },
-      { name: 'code', label: 'Short Code', type: 'text', required: true, placeholder: 'e.g. INV, BILL, BNK, CSH' },
       {
         name: 'type',
         label: 'Journal Type',
         type: 'select',
         required: true,
         options: [
+          { value: 'sale', label: 'Sale' },
           { value: 'purchase', label: 'Purchase' },
-          { value: 'sale', label: 'Sales' },
-          { value: 'bank', label: 'Bank' },
-          { value: 'cash', label: 'Cash' },
+          { value: 'sale_return', label: 'Sale Return' },
+          { value: 'purchase_return', label: 'Purchase Return' },
           { value: 'general', label: 'Miscellaneous' },
+          { value: 'cash', label: 'Cash' },
+          { value: 'bank', label: 'Bank' },
+          { value: 'cash_payment', label: 'Cash Payment' },
+          { value: 'bank_payment', label: 'Bank Payment' },
         ],
         default: 'general',
       },
+      { name: 'code', label: 'Short Code', type: 'text', required: true, placeholder: 'e.g. INV, BILL, BNK, CSH' },
     ],
   },
 
@@ -659,9 +1003,9 @@ export const ENTITIES = {
       {
         name: 'currency',
         label: 'Currency',
-        type: 'text',
+        type: 'geo',
+        geo: 'currency',
         default: 'INR',
-        placeholder: 'e.g. INR, USD',
       },
     ],
   },
@@ -749,6 +1093,15 @@ const PARTNER_FIELDS = [
     label: 'GSTIN Number',
     type: 'text',
     placeholder: 'e.g. 27AAAAA0000A1Z5 (15 digits)',
+    autoCapitalize: 'characters',
+    description: 'First 2 digits = state code: decides CGST+SGST (same state) or IGST',
+  },
+  {
+    name: 'sezCustomer',
+    label: 'SEZ Customer',
+    type: 'boolean',
+    default: false,
+    description: 'Special Economic Zone: GSTR-1 8A, e-invoice SEZWP / SEZWOP',
   },
   {
     name: 'hasPan',
@@ -816,9 +1169,9 @@ const PARTNER_FIELDS = [
   {
     name: 'currency',
     label: 'Currency',
-    type: 'text',
+    type: 'geo',
+    geo: 'currency',
     default: 'INR',
-    placeholder: 'e.g. INR, USD',
   },
 
   // 5. Contact & Address Details
@@ -848,10 +1201,8 @@ const PARTNER_FIELDS = [
   },
   { name: 'street', label: 'Street', type: 'text' },
   { name: 'street2', label: 'Street 2', type: 'text' },
-  { name: 'city', label: 'City', type: 'text' },
-  { name: 'state', label: 'State', type: 'text' },
+  ...addressGeoFields({ defaultCountry: 'India' }),
   { name: 'zip', label: 'PIN / Postal Code', type: 'text' },
-  { name: 'country', label: 'Country', type: 'text', default: 'India' },
   { name: 'notes', label: 'Internal Notes', type: 'textarea' },
 ];
 
@@ -865,6 +1216,11 @@ export const INVENTORY_MENU = [
   'product-categories',
   'uoms',
   'uom-categories',
+];
+
+/** Configuration modules shown on the Inventory hub screen, in display order. */
+export const INVENTORY_CONFIG_MENU = [
+  'uqcs',
   'warehouses',
   'locations',
   'operation-types',
@@ -883,20 +1239,18 @@ export const SALES_MENU = [
 /** Modules shown on the Accounting hub screen, in display order. */
 export const ACCOUNTING_MENU = [
   'bank-accounts',
+  'account-journals',
   'account-accounts',
   'account-groups',
   'account-types',
   'taxes',
+  'hsn-codes',
   'payment-terms',
   'pricelists'
 ];
 
 /** Modules shown on the Settings hub screen, in display order. */
 export const SETTINGS_MENU = [
-  {
-    title: 'Organization & Structure',
-    data: ['divisions'],
-  },
   {
     title: 'Users & Access',
     data: ['users'],

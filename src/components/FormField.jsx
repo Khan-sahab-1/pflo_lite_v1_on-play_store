@@ -1,13 +1,61 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { View, Text, TextInput, Switch, TouchableOpacity, StyleSheet } from 'react-native';
 import DateTimePickerModal from 'react-native-modal-datetime-picker';
 import { colors, radius, spacing, typography } from '../theme/theme';
 import PickerModal from './PickerModal';
 import ChipsField from './ChipsField';
 import ArrayField from './ArrayField';
+import GeoSelect from './GeoSelect';
 import { createCrudApi } from '../api/crud';
 import { getEntity } from '../config/entities';
 import { formatDate } from '../utils/dateUtils';
+
+/** Free-text tags: type and press Enter (or a comma) to add; tap ✕ on a chip to remove. */
+function TagsInput({ value, onChange, placeholder }) {
+  const [draft, setDraft] = useState('');
+  const addTags = text => {
+    const next = [...value];
+    text
+      .split(',')
+      .map(t => t.trim())
+      .filter(Boolean)
+      .forEach(t => {
+        if (!next.includes(t)) next.push(t);
+      });
+    if (next.length !== value.length) onChange(next);
+  };
+  return (
+    <>
+      <FocusedTextInput
+        value={draft}
+        onChangeText={text => {
+          if (text.includes(',')) {
+            const parts = text.split(',');
+            addTags(parts.slice(0, -1).join(','));
+            setDraft(parts[parts.length - 1]);
+          } else {
+            setDraft(text);
+          }
+        }}
+        onSubmitEditing={() => {
+          addTags(draft);
+          setDraft('');
+        }}
+        onBlur={() => {
+          addTags(draft);
+          setDraft('');
+        }}
+        blurOnSubmit={false}
+        returnKeyType="done"
+        placeholder={placeholder || 'Type a tag and press Enter'}
+      />
+      <ChipsField
+        items={value.map(t => ({ id: t, label: t }))}
+        onRemove={tag => onChange(value.filter(t => t !== tag))}
+      />
+    </>
+  );
+}
 
 function FocusedTextInput({ multiline, style, ...props }) {
   const [focused, setFocused] = useState(false);
@@ -35,9 +83,33 @@ function FocusedTextInput({ multiline, style, ...props }) {
   );
 }
 
-export default function FormField({ field, value, onChange }) {
+export default function FormField({ field: rawField, value, onChange, formValues }) {
   const [pickerOpen, setPickerOpen] = useState(false);
   const [datePickerOpen, setDatePickerOpen] = useState(false);
+  // `params` may depend on the form / row values, e.g. only the chosen attribute's values.
+  const dynamicParams =
+    typeof rawField.params === 'function' ? rawField.params(formValues || {}) : null;
+  const paramsKey = dynamicParams ? JSON.stringify(dynamicParams) : null;
+  const field = useMemo(
+    () => (paramsKey ? { ...rawField, params: JSON.parse(paramsKey) } : rawField),
+    [rawField, paramsKey],
+  );
+
+  if (field.readOnly) {
+    let shown = value;
+    if (field.type === 'select') shown = field.options?.find(o => o.value === value)?.label ?? value;
+    else if (field.type === 'date') shown = value ? formatDate(value) : null;
+    else if (field.type === 'relation') shown = value?.label;
+    return (
+      <Labeled field={field}>
+        <View style={[styles.selectInput, styles.readOnlyInput]}>
+          <Text style={shown != null && shown !== '' ? styles.selectValue : styles.selectPlaceholder}>
+            {shown != null && shown !== '' ? `${shown}${field.suffix ?? ''}` : field.placeholder ?? '—'}
+          </Text>
+        </View>
+      </Labeled>
+    );
+  }
 
   switch (field.type) {
     case 'text':
@@ -49,7 +121,7 @@ export default function FormField({ field, value, onChange }) {
             onChangeText={onChange}
             placeholder={field.placeholder || `Enter ${field.label.toLowerCase()}`}
             secureTextEntry={field.type === 'password'}
-            autoCapitalize={field.type === 'password' ? 'none' : 'sentences'}
+            autoCapitalize={field.type === 'password' ? 'none' : field.autoCapitalize || 'sentences'}
           />
         </Labeled>
       );
@@ -70,12 +142,7 @@ export default function FormField({ field, value, onChange }) {
     case 'number':
       return (
         <Labeled field={field}>
-          <FocusedTextInput
-            value={value === undefined || value === null ? '' : String(value)}
-            onChangeText={text => onChange(text === '' ? null : Number(text.replace(/[^0-9.-]/g, '')))}
-            keyboardType="numeric"
-            placeholder={field.placeholder || '0'}
-          />
+          <NumberInput field={field} value={value} onChange={onChange} />
         </Labeled>
       );
 
@@ -142,9 +209,19 @@ export default function FormField({ field, value, onChange }) {
             onPress={() => setPickerOpen(true)}
             activeOpacity={0.7}>
             <Text style={selectedOption ? styles.selectValue : styles.selectPlaceholder}>
-              {selectedOption?.label ?? 'Select option...'}
+              {selectedOption?.label ?? field.placeholder ?? 'Select option...'}
             </Text>
-            <Text style={styles.chevron}>›</Text>
+            {field.clearable && selectedOption && !field.required ? (
+              <TouchableOpacity
+                onPress={() => onChange(null)}
+                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                accessibilityRole="button"
+                accessibilityLabel={`Clear ${field.label}`}>
+                <Text style={styles.chevron}>✕</Text>
+              </TouchableOpacity>
+            ) : (
+              <Text style={styles.chevron}>›</Text>
+            )}
           </TouchableOpacity>
           <PickerModal
             visible={pickerOpen}
@@ -159,6 +236,23 @@ export default function FormField({ field, value, onChange }) {
 
     case 'relation':
       return <RelationField field={field} value={value} onChange={onChange} />;
+
+    // Dependent Country → State → City dropdowns (see `geo` in config/entities).
+    case 'geo': {
+      const { countryField = 'country', stateField = 'state' } = field;
+      return (
+        <Labeled field={field}>
+          <GeoSelect
+            kind={field.geo}
+            value={value || null}
+            onChange={onChange}
+            country={formValues?.[countryField] || null}
+            state={formValues?.[stateField] || null}
+            placeholder={field.placeholder}
+          />
+        </Labeled>
+      );
+    }
 
     case 'multiselect-relation':
       return (
@@ -193,18 +287,7 @@ export default function FormField({ field, value, onChange }) {
     case 'text-array':
       return (
         <Labeled field={field}>
-          <FocusedTextInput
-            value={(value ?? []).join(', ')}
-            onChangeText={text =>
-              onChange(
-                text
-                  .split(',')
-                  .map(t => t.trim())
-                  .filter(Boolean),
-              )
-            }
-            placeholder={field.placeholder || 'e.g. tag1, tag2'}
-          />
+          <TagsInput value={value ?? []} onChange={onChange} placeholder={field.placeholder} />
         </Labeled>
       );
 
@@ -214,6 +297,41 @@ export default function FormField({ field, value, onChange }) {
     default:
       return null;
   }
+}
+
+/**
+ * Keeps the typed text locally so partial numbers like "12." or "0.0" are not
+ * collapsed while typing; reports a Number (or null when empty / incomplete).
+ */
+function NumberInput({ field, value, onChange }) {
+  const toText = v => (v === undefined || v === null || Number.isNaN(v) ? '' : String(v));
+  const [text, setText] = useState(toText(value));
+
+  // Follow outside changes (e.g. record loaded) without fighting the user's typing.
+  useEffect(() => {
+    const parsed = text.trim() === '' ? null : Number(text);
+    if (value !== parsed && !(value == null && parsed == null)) setText(toText(value));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [value]);
+
+  return (
+    <FocusedTextInput
+      value={text}
+      onChangeText={raw => {
+        let cleaned = raw.replace(',', '.').replace(/[^0-9.-]/g, '');
+        cleaned = cleaned.replace(/(?!^)-/g, ''); // minus only at the start
+        const firstDot = cleaned.indexOf('.');
+        if (firstDot !== -1) {
+          cleaned = cleaned.slice(0, firstDot + 1) + cleaned.slice(firstDot + 1).replace(/\./g, '');
+        }
+        setText(cleaned);
+        const n = Number(cleaned);
+        onChange(cleaned === '' || cleaned === '-' || cleaned === '.' || Number.isNaN(n) ? null : n);
+      }}
+      keyboardType="decimal-pad"
+      placeholder={field.placeholder || '0'}
+    />
+  );
 }
 
 function RelationField({ field, value, onChange }) {
@@ -255,7 +373,7 @@ function RelationField({ field, value, onChange }) {
           onPress={() => setPickerOpen(true)}
           activeOpacity={0.7}>
           <Text style={displayLabel ? styles.selectValue : styles.selectPlaceholder}>
-            {displayLabel ?? `Select ${field.label.toLowerCase()}...`}
+            {displayLabel ?? field.placeholder ?? `Select ${field.label.toLowerCase()}...`}
           </Text>
           <Text style={styles.chevron}>›</Text>
         </TouchableOpacity>
@@ -280,7 +398,9 @@ function RelationField({ field, value, onChange }) {
             onChange(null);
           } else {
             setResolvedLabel(item.label);
-            onChange({ id: item.value, label: item.label });
+            // `fill(record)` lets a pick auto-fill sibling fields (passed as a second argument).
+            const extra = field.fill && item.record ? field.fill(item.record) : undefined;
+            onChange({ id: item.value, label: item.label }, extra);
           }
         }}
         selectedValue={value?.id}
@@ -300,11 +420,15 @@ function Labeled({ field, children }) {
         {field.required ? <Text style={styles.required}> *</Text> : null}
       </Text>
       {children}
+      {field.description ? <Text style={styles.fieldDescription}>{field.description}</Text> : null}
     </View>
   );
 }
 
 const styles = StyleSheet.create({
+  readOnlyInput: {
+    backgroundColor: colors.background,
+  },
   fieldWrap: {
     marginBottom: spacing.md,
   },

@@ -7,6 +7,7 @@ import { LoadingOverlay, ErrorBanner } from '../../components/Feedback';
 import { stockPickingsApi } from '../../api/stock';
 import { getErrorMessage } from '../../api/client';
 import { colors, radius, spacing, typography } from '../../theme/theme';
+import { uomLabel } from '../../utils/textFormat';
 
 export default function PickingDetailScreen({ route, navigation }) {
   const { id } = route.params;
@@ -47,6 +48,9 @@ export default function PickingDetailScreen({ route, navigation }) {
 
   const handleConfirm = () => runAction('confirm', () => stockPickingsApi.confirm(id));
   const handleValidate = () => runAction('validate', () => stockPickingsApi.validate(id));
+  const handleCheckAvailability = () =>
+    runAction('check availability', () => stockPickingsApi.checkAvailability(id));
+  const handleUnreserve = () => runAction('unreserve', () => stockPickingsApi.unreserve(id));
   const handleCancel = () =>
     Alert.alert('Cancel this transfer?', 'This cannot be undone.', [
       { text: 'No', style: 'cancel' },
@@ -61,6 +65,10 @@ export default function PickingDetailScreen({ route, navigation }) {
       const returned = await stockPickingsApi.createReturn(id);
       navigation.replace('PickingDetail', { id: returned.id });
     });
+
+  // Waiting ("confirmed") or Ready ("assigned"): still to be validated.
+  const isOpen = picking?.state === 'confirmed' || picking?.state === 'assigned';
+  const hasReserved = (picking?.moves ?? []).some(m => Number(m.reservedQuantity || 0) > 0);
 
   if (loading || !picking) {
     return (
@@ -81,7 +89,11 @@ export default function PickingDetailScreen({ route, navigation }) {
         <View style={styles.headerCard}>
           <View style={styles.headerTop}>
             <Text style={styles.name}>{picking.name}</Text>
-            <StateBadge state={picking.state} />
+            {/* Odoo: a confirmed transfer is "Waiting" until all its stock is reserved. */}
+            <StateBadge
+              state={picking.state}
+              label={picking.state === 'confirmed' ? 'Waiting' : undefined}
+            />
           </View>
 
           <View style={styles.routeContainer}>
@@ -134,16 +146,28 @@ export default function PickingDetailScreen({ route, navigation }) {
           <View key={move.id} style={styles.moveCard}>
             <View style={styles.moveTop}>
               <Text style={styles.moveProduct}>{move.product?.name || 'Product'}</Text>
-              <StateBadge state={move.state} />
+              <StateBadge
+                state={move.state}
+                label={move.state === 'confirmed' ? 'Waiting' : undefined}
+              />
             </View>
             <View style={styles.moveQtyWrap}>
               <Text style={styles.moveQtyLabel}>Quantity to move:</Text>
               <View style={styles.qtyBadge}>
                 <Text style={styles.qtyBadgeText}>
-                  {Number(move.quantity)} {move.uom?.code ?? move.uom?.name ?? 'Units'}
+                  {Number(move.quantity)} {uomLabel(move.uom)}
                 </Text>
               </View>
             </View>
+            {/* Reserved stock (Odoo "Reserved"), only for stock leaving the warehouse. */}
+            {isOpen && picking.sourceLocation?.usage === 'internal' ? (
+              <View style={styles.moveQtyWrap}>
+                <Text style={styles.moveQtyLabel}>Reserved:</Text>
+                <Text style={styles.reservedText}>
+                  {Number(move.reservedQuantity || 0)} {uomLabel(move.product?.uom || move.uom)}
+                </Text>
+              </View>
+            ) : null}
           </View>
         ))}
 
@@ -159,14 +183,32 @@ export default function PickingDetailScreen({ route, navigation }) {
           )}
           {picking.state === 'confirmed' && (
             <Button
+              title="Check Availability"
+              onPress={handleCheckAvailability}
+              loading={busy}
+              size="lg"
+            />
+          )}
+          {isOpen && (
+            <Button
               title="Validate & Complete Transfer"
               onPress={handleValidate}
               loading={busy}
               variant="secondary"
               size="lg"
+              style={picking.state === 'confirmed' ? styles.actionBtnGap : undefined}
             />
           )}
-          {(picking.state === 'draft' || picking.state === 'confirmed') && (
+          {isOpen && hasReserved && (
+            <Button
+              title="Unreserve"
+              onPress={handleUnreserve}
+              loading={busy}
+              variant="ghost"
+              style={styles.actionBtnGap}
+            />
+          )}
+          {(picking.state === 'draft' || isOpen) && (
             <Button
               title="Cancel Transfer"
               onPress={handleCancel}
@@ -309,6 +351,10 @@ const styles = StyleSheet.create({
   qtyBadgeText: {
     ...typography.captionBold,
     color: colors.primary,
+  },
+  reservedText: {
+    ...typography.captionBold,
+    color: colors.text,
   },
   actions: {
     marginTop: spacing.md,

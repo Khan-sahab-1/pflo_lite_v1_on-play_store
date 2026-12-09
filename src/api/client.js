@@ -15,22 +15,32 @@ export const setOnUnauthorized = fn => {
   onUnauthorized = fn;
 };
 
-client.interceptors.request.use(async config => {
+/**
+ * Auth headers for the current session. Also used outside axios, e.g. by
+ * <Image source={{ uri, headers }} /> to load protected product images.
+ */
+export const getAuthHeaders = async () => {
   const [token, userJson] = await Promise.all([
     AsyncStorage.getItem(STORAGE_KEYS.TOKEN),
     AsyncStorage.getItem(STORAGE_KEYS.USER),
   ]);
+  const headers = {};
   if (token) {
-    config.headers.Authorization = `Bearer ${token}`;
+    headers.Authorization = `Bearer ${token}`;
   }
   if (userJson) {
     try {
       const user = JSON.parse(userJson);
       if (user?.companyId) {
-        config.headers['x-company-id'] = user.companyId;
+        headers['x-company-id'] = user.companyId;
       }
     } catch (_) {}
   }
+  return headers;
+};
+
+client.interceptors.request.use(async config => {
+  Object.assign(config.headers, await getAuthHeaders());
   return config;
 });
 

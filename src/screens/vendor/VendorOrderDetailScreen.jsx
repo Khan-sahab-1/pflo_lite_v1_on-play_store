@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
+import { uomLabel } from '../../utils/textFormat';
 import {
   ActivityIndicator,
   Alert,
@@ -130,7 +131,7 @@ export default function VendorOrderDetailScreen({ route, navigation }) {
                     <Text style={styles.lineDesc}>{l.description}</Text>
                   )}
                   <Text style={styles.lineQtyRate}>
-                    Qty: {l.quantity || 1} {l.uom || 'Unit'} × ₹
+                    Qty: {l.quantity || 1} {uomLabel(l.uom, 'Unit')} × ₹
                     {Number(l.unitPrice || 0).toFixed(2)}
                   </Text>
                 </View>

@@ -1,4 +1,4 @@
-import React, { useState, useLayoutEffect } from 'react';
+import React, { useState, useLayoutEffect, useEffect } from 'react';
 import {
   View,
   Text,
@@ -15,6 +15,7 @@ import {
 import { usersApi } from '../../api/users';
 import Button from '../../components/Button';
 import { ErrorBanner } from '../../components/Feedback';
+import PickerModal from '../../components/PickerModal';
 import { colors, radius, spacing, typography, shadows } from '../../theme/theme';
 
 const MODULES = [
@@ -80,6 +81,41 @@ export default function UserFormScreen({ route, navigation }) {
     purchase: existingUser?.accessRights?.purchase || (existingUser?.isAdmin ? 'management' : 'user'),
     accounting: existingUser?.accessRights?.accounting || (existingUser?.isAdmin ? 'management' : 'none'),
   });
+
+  // Reporting manager
+  const [managerId, setManagerId] = useState(existingUser?.managerId || null);
+  const [managers, setManagers] = useState([]);
+  const [managersLoading, setManagersLoading] = useState(true);
+  const [managerPickerOpen, setManagerPickerOpen] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    usersApi
+      .getManagers(existingUser?.id)
+      .then(list => {
+        if (!cancelled) setManagers(list);
+      })
+      .catch(() => {
+        if (!cancelled) setManagers([]);
+      })
+      .finally(() => {
+        if (!cancelled) setManagersLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [existingUser?.id]);
+
+  const managerOptions = managers.map(m => ({
+    value: m.id,
+    label: m.isAdmin ? `${m.name} (Admin)` : m.name,
+  }));
+  const selectedManager = managers.find(m => m.id === managerId);
+  const managerLabel = selectedManager
+    ? selectedManager.name
+    : managerId
+      ? existingUser?.manager?.name || 'Selected manager'
+      : null;
 
   const [saving, setSaving] = useState(false);
   const [deleting, setDeleting] = useState(false);
@@ -147,6 +183,7 @@ export default function UserFormScreen({ route, navigation }) {
         phone: phone.trim() || undefined,
         userType,
         isAdmin,
+        managerId: managerId || null,
         accessRights: isAdmin
           ? {
               sale: 'management',
@@ -298,6 +335,52 @@ export default function UserFormScreen({ route, navigation }) {
             ) : null}
           </View>
         </View>
+
+        {/* --- SECTION: REPORTING MANAGER --- */}
+        <View style={styles.sectionCard}>
+          <Text style={styles.sectionHeading}>Manager</Text>
+          <Text style={styles.sectionSubheading}>
+            Select who this user reports to. Only company users with Manager,
+            Management or Admin access are listed.
+          </Text>
+          <TouchableOpacity
+            style={[styles.input, styles.dropdown]}
+            activeOpacity={0.8}
+            disabled={managersLoading}
+            onPress={() => setManagerPickerOpen(true)}
+            accessibilityRole="button"
+            accessibilityLabel={
+              managerLabel ? `Manager: ${managerLabel}. Tap to change` : 'Select manager'
+            }>
+            {managersLoading ? (
+              <ActivityIndicator size="small" color={colors.primary} />
+            ) : (
+              <Text
+                style={managerLabel ? styles.dropdownText : styles.dropdownPlaceholder}
+                numberOfLines={1}>
+                {managerLabel ? `👤 ${managerLabel}` : 'Select manager (optional)'}
+              </Text>
+            )}
+            <Text style={styles.dropdownChevron}>▾</Text>
+          </TouchableOpacity>
+          {!managersLoading && managers.length === 0 ? (
+            <Text style={styles.helperText}>
+              No managers found. Give a user Manager or Management access first.
+            </Text>
+          ) : null}
+        </View>
+
+        <PickerModal
+          visible={managerPickerOpen}
+          onClose={() => setManagerPickerOpen(false)}
+          title="Select Manager"
+          options={managerOptions}
+          selectedValue={managerId}
+          onSelect={item => {
+            setManagerId(item?.value || null);
+            setManagerPickerOpen(false);
+          }}
+        />
 
         {/* --- SECTION 2: USER TYPE --- */}
         <View style={styles.sectionCard}>
@@ -575,6 +658,27 @@ const styles = StyleSheet.create({
     paddingHorizontal: spacing.md,
     ...typography.body,
     color: colors.text,
+  },
+  dropdown: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginTop: spacing.sm,
+  },
+  dropdownText: {
+    ...typography.body,
+    color: colors.text,
+    flex: 1,
+  },
+  dropdownPlaceholder: {
+    ...typography.body,
+    color: colors.textMuted,
+    flex: 1,
+  },
+  dropdownChevron: {
+    color: colors.textMuted,
+    fontSize: 16,
+    marginLeft: spacing.sm,
   },
   helperText: {
     ...typography.tiny,

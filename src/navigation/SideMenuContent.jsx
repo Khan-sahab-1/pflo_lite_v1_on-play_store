@@ -10,6 +10,7 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useAuth } from '../context/AuthContext';
 import { navigate } from './navigationRef';
+import { canAccessScreen } from '../utils/access';
 import { colors, radius, spacing, typography } from '../theme/theme';
 
 const MENU_ITEMS = [
@@ -25,24 +26,10 @@ const MENU_ITEMS = [
 export default function SideMenuContent({ closeDrawer }) {
   const { user, logout } = useAuth();
 
-  const isManagement = Boolean(
-    user?.isAdmin ||
-    user?.role === 'admin' ||
-    user?.role === 'company_admin' ||
-    user?.role === 'management' ||
-    user?.userType === 'company_admin' ||
-    (user?.accessRights &&
-      Object.values(user.accessRights).some(
-        val => String(val).toLowerCase() === 'management',
-      )),
+  // Hide modules the user has 'none' access to (and Users & Access for non-management).
+  const visibleMenuItems = MENU_ITEMS.filter(item =>
+    canAccessScreen(user, item.screen, item.params),
   );
-
-  const visibleMenuItems = MENU_ITEMS.filter(item => {
-    if (item.screen === 'UsersList' && !isManagement) {
-      return false;
-    }
-    return true;
-  });
 
   const goTo = (screen, params) => {
     closeDrawer();

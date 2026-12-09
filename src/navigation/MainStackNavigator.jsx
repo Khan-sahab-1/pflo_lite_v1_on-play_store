@@ -27,6 +27,13 @@ import VendorBillDetailScreen from '../screens/purchase/VendorBillDetailScreen';
 import VoucherScreen from '../screens/purchase/VoucherScreen';
 import AccountingMenuScreen from '../screens/accounting/AccountingMenuScreen';
 import ChartOfAccountsScreen from '../screens/accounting/ChartOfAccountsScreen';
+import JournalEntriesListScreen from '../screens/accounting/JournalEntriesListScreen';
+import JournalEntryFormScreen from '../screens/accounting/JournalEntryFormScreen';
+import JournalEntryDetailScreen from '../screens/accounting/JournalEntryDetailScreen';
+import TallyExportScreen from '../screens/accounting/tally/TallyExportScreen';
+import TallyExportHistoryScreen from '../screens/accounting/tally/TallyExportHistoryScreen';
+import GstSettingsScreen from '../screens/accounting/gst/GstSettingsScreen';
+import GstReportScreen from '../screens/accounting/gst/GstReportScreen';
 import SalesMenuScreen from '../screens/sales/SalesMenuScreen';
 import SalesOrdersListScreen from '../screens/sales/SalesOrdersListScreen';
 import SalesOrderDetailScreen from '../screens/sales/SalesOrderDetailScreen';
@@ -35,6 +42,7 @@ import CustomerInvoicesScreen from '../screens/sales/CustomerInvoicesScreen';
 import CustomerInvoiceDetailScreen from '../screens/sales/CustomerInvoiceDetailScreen';
 import UsersListScreen from '../screens/settings/UsersListScreen';
 import UserFormScreen from '../screens/settings/UserFormScreen';
+import AccessGuard from '../components/AccessGuard';
 
 const Stack = createNativeStackNavigator();
 
@@ -57,6 +65,12 @@ function MenuButton() {
 
 const renderMenuButton = () => <MenuButton />;
 
+const renderGuardedScreen = ({ children, route, navigation }) => (
+  <AccessGuard route={route} navigation={navigation}>
+    {children}
+  </AccessGuard>
+);
+
 const sharedHeaderStyle = {
   headerStyle: { backgroundColor: colors.ink },
   headerTintColor: colors.onInk,
@@ -66,7 +80,10 @@ const sharedHeaderStyle = {
 
 export default function MainStackNavigator() {
   return (
-    <Stack.Navigator screenOptions={sharedHeaderStyle}>
+    <Stack.Navigator
+      screenOptions={sharedHeaderStyle}
+      // Every screen is checked against the user's module access rights.
+      screenLayout={renderGuardedScreen}>
       <Stack.Screen
         name="Dashboard"
         component={DashboardScreen}
@@ -206,6 +223,41 @@ export default function MainStackNavigator() {
         name={navigationScreen.CHART_OF_ACCOUNTS}
         component={ChartOfAccountsScreen}
         options={{ title: 'Chart of Accounts' }}
+      />
+      <Stack.Screen
+        name={navigationScreen.JOURNAL_ENTRIES}
+        component={JournalEntriesListScreen}
+        options={{ title: 'Journal Entries' }}
+      />
+      <Stack.Screen
+        name={navigationScreen.JOURNAL_ENTRY_FORM}
+        component={JournalEntryFormScreen}
+        options={{ title: 'Journal Entry' }}
+      />
+      <Stack.Screen
+        name={navigationScreen.JOURNAL_ENTRY_DETAIL}
+        component={JournalEntryDetailScreen}
+        options={{ title: 'Journal Entry' }}
+      />
+      <Stack.Screen
+        name={navigationScreen.TALLY_EXPORT}
+        component={TallyExportScreen}
+        options={{ title: 'Tally Export' }}
+      />
+      <Stack.Screen
+        name={navigationScreen.TALLY_EXPORT_HISTORY}
+        component={TallyExportHistoryScreen}
+        options={{ title: 'Tally Export History' }}
+      />
+      <Stack.Screen
+        name={navigationScreen.GST_SETTINGS}
+        component={GstSettingsScreen}
+        options={{ title: 'GST Settings' }}
+      />
+      <Stack.Screen
+        name={navigationScreen.GST_REPORT}
+        component={GstReportScreen}
+        options={{ title: 'GST Report' }}
       />
       <Stack.Screen
         name={navigationScreen.CUSTOMER_INVOICES}

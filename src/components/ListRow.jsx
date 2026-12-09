@@ -12,6 +12,7 @@ export default function ListRow({
   onPress,
   onLongPress,
   icon,
+  leading,
   rightText,
   style,
 }) {
@@ -22,7 +23,9 @@ export default function ListRow({
       onLongPress={onLongPress}
       activeOpacity={0.7}
       accessibilityRole="button">
-      {icon ? (
+      {leading ? (
+        <View style={styles.leadingWrap}>{leading}</View>
+      ) : icon ? (
         <View style={styles.iconWrap}>
           <Text style={styles.icon}>{icon}</Text>
         </View>
@@ -89,6 +92,9 @@ const styles = StyleSheet.create({
   },
   icon: {
     fontSize: 18,
+  },
+  leadingWrap: {
+    marginRight: spacing.sm + 4,
   },
   textWrap: {
     flex: 1,

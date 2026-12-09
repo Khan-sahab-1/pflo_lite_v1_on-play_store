@@ -1,4 +1,5 @@
 import React, { useLayoutEffect, useState, useMemo, useEffect } from 'react';
+import { uomLabel } from '../../utils/textFormat';
 import {
   Alert,
   FlatList,
@@ -16,10 +17,20 @@ import Button from '../../components/Button';
 import PickerModal from '../../components/PickerModal';
 import StateBadge from '../../components/StateBadge';
 import { salesApi } from '../../api/sales';
+import { productTaxesApi } from '../../api/products';
 import { colors, radius, spacing, shadows, typography } from '../../theme/theme';
 import { navigationScreen } from '../../navigation/navigationScreen/navigationScreen';
 import DateTimePickerModal from 'react-native-modal-datetime-picker';
 import { formatDate } from '../../utils/dateUtils';
+import { withGstinWarning } from '../../utils/gstinWarning';
+import {
+  lineTaxLabel,
+  lineTaxPayload,
+  lineTaxState,
+  lineTaxesFromServer,
+  previewLineTax,
+  toggleLineTax,
+} from '../../utils/lineTaxes';
 
 function getTodayString() {
   const d = new Date();
@@ -62,6 +73,49 @@ function formatWarehouseAddress(w) {
   const parts = [w.address, w.city, w.state, w.country].filter(Boolean).join(', ');
   return parts || 'No warehouse address';
 }
+
+function mapOrderLine(l, idx) {
+  const ordered = Number(l.orderedQuantity ?? l.quantity ?? 1);
+  const invoiced = Number(l.invoicedQuantity || 0);
+  const toInvoice = Number(
+    l.qtyToInvoice ?? l.remainingQuantity ?? Math.max(0, ordered - invoiced),
+  );
+  return {
+    id: l.id || `line-${idx}`,
+    productId: l.productId || l.product?.id,
+    productName: l.productName || l.product?.name || l.description || 'Sales Item',
+    uom: uomLabel(l.uom || l.product?.uom),
+    quantity: Number(l.quantity || 1),
+    orderedQuantity: ordered,
+    deliveredQuantity: Number(l.deliveredQuantity || 0),
+    invoicedQuantity: invoiced,
+    qtyToInvoice: toInvoice,
+    remainingQuantity: toInvoice,
+    onHandQuantity: l.onHandQuantity ?? l.product?.onHandQuantity,
+    unitPrice: Number(l.unitPrice || 0),
+    discount: Number(l.discount || 0),
+    ...lineTaxesFromServer(l),
+  };
+}
+
+const fmtMoney = n =>
+  Number(n || 0).toLocaleString('en-IN', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
+
+// Odoo sales order "Invoice Status"
+const INVOICE_STATUS = {
+  no: { label: 'Nothing to Invoice', bg: '#F1F5F9', fg: '#475569' },
+  to_invoice: { label: 'To Invoice', bg: '#FEF3C7', fg: '#B45309' },
+  invoiced: { label: 'Fully Invoiced', bg: '#DCFCE7', fg: '#15803D' },
+};
+
+const DOC_TYPE_LABEL = {
+  invoice: 'Invoice',
+  down_payment: 'Down Payment',
+  credit_note: 'Credit Note',
+};
 
 const ORDER_TYPES = [
   { key: 'adhoc', label: 'Adhoc', desc: 'Direct order without prior requisition (Direct Bill flow)' },
@@ -120,18 +174,6 @@ export default function SalesOrderFormScreen({ navigation, route }) {
       : null,
   );
 
-  const [division, setDivision] = useState(
-    initialOrder?.division
-      ? {
-          value: initialOrder.division.id,
-          label: initialOrder.division.code
-            ? `${initialOrder.division.name} (${initialOrder.division.code})`
-            : initialOrder.division.name,
-          record: initialOrder.division,
-        }
-      : null,
-  );
-
   const [currency, setCurrency] = useState(initialOrder?.currency || 'INR');
   const [orderDate, setOrderDate] = useState(
     initialOrder?.orderDate || initialOrder?.date
@@ -162,27 +204,7 @@ export default function SalesOrderFormScreen({ navigation, route }) {
   // Lines
   const [lines, setLines] = useState(
     initialOrder?.lines && initialOrder.lines.length > 0
-      ? initialOrder.lines.map((l, idx) => {
-          const rate = l.tax ? (Number(l.tax.amount) || 0) / 100 : 0;
-          return {
-            id: l.id || `line-${idx}`,
-            productId: l.productId || l.product?.id,
-            productName: l.productName || l.product?.name || l.description || 'Sales Item',
-            quantity: Number(l.quantity || 1),
-            orderedQuantity: Number(l.orderedQuantity || l.quantity || 1),
-            invoicedQuantity: Number(l.invoicedQuantity || 0),
-            remainingQuantity: Number(
-              l.remainingQuantity !== undefined
-                ? l.remainingQuantity
-                : Math.max(0, (l.orderedQuantity || l.quantity || 1) - (l.invoicedQuantity || 0)),
-            ),
-            unitPrice: Number(l.unitPrice || 0),
-            discount: Number(l.discount || 0),
-            taxId: l.taxId || l.tax?.id || null,
-            taxRate: rate,
-            taxName: l.tax?.name || (l.tax?.amount ? `${l.tax.amount}%` : null),
-          };
-        })
+      ? initialOrder.lines.map(mapOrderLine)
       : [
           {
             id: 'line-0',
@@ -194,9 +216,7 @@ export default function SalesOrderFormScreen({ navigation, route }) {
             remainingQuantity: 1,
             unitPrice: 0,
             discount: 0,
-            taxId: null,
-            taxRate: 0,
-            taxName: null,
+            ...lineTaxState([]),
           },
         ],
   );
@@ -217,9 +237,15 @@ export default function SalesOrderFormScreen({ navigation, route }) {
 
   const [invoicesModalVisible, setInvoicesModalVisible] = useState(false);
   const [billsViewMode, setBillsViewMode] = useState('list'); // 'list' | 'grid'
-  const [partialInvoiceModalVisible, setPartialInvoiceModalVisible] = useState(false);
-  const [partialInvoiceLines, setPartialInvoiceLines] = useState([]);
+  // Odoo "Create invoices" wizard
+  const [invoiceWizardVisible, setInvoiceWizardVisible] = useState(false);
+  const [invoiceMethod, setInvoiceMethod] = useState('delivered'); // 'delivered' | 'percentage' | 'fixed'
+  const [billMode, setBillMode] = useState('full'); // 'full' | 'partial' (regular invoice)
+  const [deductDownPayments, setDeductDownPayments] = useState(true);
+  const [downPaymentAmount, setDownPaymentAmount] = useState('');
+  const [wizardLines, setWizardLines] = useState([]);
   const [creatingInvoice, setCreatingInvoice] = useState(false);
+  const [creatingAction, setCreatingAction] = useState(null); // 'draft' | 'view' | null
   const [submitting, setSubmitting] = useState(false);
   const [actionLoading, setActionLoading] = useState(false);
 
@@ -249,13 +275,6 @@ export default function SalesOrderFormScreen({ navigation, route }) {
             record: res.warehouse,
           });
         }
-        if (res.division) {
-          setDivision({
-            value: res.division.id,
-            label: res.division.code ? `${res.division.name} (${res.division.code})` : res.division.name,
-            record: res.division,
-          });
-        }
         if (res.orderDate || res.date) {
           setOrderDate(String(res.orderDate || res.date).slice(0, 10));
         }
@@ -279,27 +298,7 @@ export default function SalesOrderFormScreen({ navigation, route }) {
         }
         if (Array.isArray(res.lines) && res.lines.length > 0) {
           setLines(
-            res.lines.map((l, idx) => {
-              const rate = l.tax ? (Number(l.tax.amount) || 0) / 100 : 0;
-              return {
-                id: l.id || `line-${idx}`,
-                productId: l.productId || l.product?.id,
-                productName: l.productName || l.product?.name || l.description || 'Sales Item',
-                quantity: Number(l.quantity || 1),
-                orderedQuantity: Number(l.orderedQuantity || l.quantity || 1),
-                invoicedQuantity: Number(l.invoicedQuantity || 0),
-                remainingQuantity: Number(
-                  l.remainingQuantity !== undefined
-                    ? l.remainingQuantity
-                    : Math.max(0, (l.orderedQuantity || l.quantity || 1) - (l.invoicedQuantity || 0)),
-                ),
-                unitPrice: Number(l.unitPrice || 0),
-                discount: Number(l.discount || 0),
-                taxId: l.taxId || l.tax?.id || null,
-                taxRate: rate,
-                taxName: l.tax?.name || (l.tax?.amount ? `${l.tax.amount}%` : null),
-              };
-            }),
+            res.lines.map(mapOrderLine),
           );
         }
       })
@@ -326,7 +325,7 @@ export default function SalesOrderFormScreen({ navigation, route }) {
       const base = qty * price;
       const disc = base * ((Number(l.discount) || 0) / 100);
       const sub = base - disc;
-      const tx = sub * (Number(l.taxRate) || 0);
+      const tx = previewLineTax(l, sub, qty);
 
       untaxed += sub;
       discountTotal += disc;
@@ -352,9 +351,7 @@ export default function SalesOrderFormScreen({ navigation, route }) {
         quantity: 1,
         unitPrice: 0,
         discount: 0,
-        taxId: null,
-        taxRate: 0,
-        taxName: null,
+        ...lineTaxState([]),
       },
     ]);
   };
@@ -368,7 +365,29 @@ export default function SalesOrderFormScreen({ navigation, route }) {
       prev.map(l => {
         if (l.id !== id) return l;
         const newQty = Math.max(1, (Number(l.quantity) || 1) + delta);
-        return { ...l, quantity: newQty };
+        return { ...l, quantity: Math.round(newQty * 10000) / 10000 };
+      }),
+    );
+  };
+
+  // Typed quantity: digits and one decimal point (e.g. 2.5 kg). Kept as text while
+  // typing so "2." or an empty box don't jump; fixed up when the box loses focus.
+  const handleTypeLineQty = (id, text) => {
+    let cleaned = String(text).replace(',', '.').replace(/[^0-9.]/g, '');
+    const dot = cleaned.indexOf('.');
+    if (dot !== -1) {
+      cleaned = cleaned.slice(0, dot + 1) + cleaned.slice(dot + 1).replace(/\./g, '').slice(0, 4);
+    }
+    setLines(prev => prev.map(l => (l.id === id ? { ...l, quantity: cleaned } : l)));
+  };
+
+  const handleBlurLineQty = id => {
+    setLines(prev =>
+      prev.map(l => {
+        if (l.id !== id) return l;
+        const n = Number(l.quantity);
+        // Empty or 0 is not a valid order quantity: fall back to 1, like the − button.
+        return { ...l, quantity: Number.isFinite(n) && n > 0 ? n : 1 };
       }),
     );
   };
@@ -391,11 +410,28 @@ export default function SalesOrderFormScreen({ navigation, route }) {
     );
   };
 
+  /** Customer changed: each product line gets the taxes that fit the new customer's state. */
+  const refreshLineTaxes = partnerId => {
+    lines.forEach(l => {
+      if (!l.productId) return;
+      productTaxesApi
+        .get(l.productId, orderDate, partnerId)
+        .then(res => {
+          setLines(prev =>
+            prev.map(x =>
+              x.id === l.id && x.productId === l.productId ? { ...x, ...lineTaxState(res?.saleTaxes || []) } : x,
+            ),
+          );
+        })
+        .catch(() => {});
+    });
+  };
+
   const handleClearLineTax = id => {
     setLines(prev =>
       prev.map(l => {
         if (l.id !== id) return l;
-        return { ...l, taxId: null, taxRate: 0, taxName: null };
+        return { ...l, ...lineTaxState([]) };
       }),
     );
   };
@@ -446,6 +482,8 @@ export default function SalesOrderFormScreen({ navigation, route }) {
         if (rec?.currency) {
           setCurrency(rec.currency);
         }
+        // Odoo: a new customer may change the GST (CGST+SGST vs IGST): refresh line taxes.
+        if (val !== customer?.value) refreshLineTaxes(val);
       }
     } else if (pickerModal.field === 'warehouse') {
       if (!val && !lbl) {
@@ -458,55 +496,51 @@ export default function SalesOrderFormScreen({ navigation, route }) {
           record: rec,
         });
       }
-    } else if (pickerModal.field === 'division') {
-      if (!val && !lbl) {
-        setDivision(null);
-      } else {
-        const divLabel = rec?.code ? `${rec.name || lbl} (${rec.code})` : (lbl || rec?.name);
-        setDivision({
-          value: val,
-          label: divLabel,
-          record: rec,
-        });
-      }
     } else if (pickerModal.field === 'currency') {
       setCurrency(val || lbl || 'INR');
     } else if (pickerModal.field === 'product') {
       const price = Number(rec?.salesPrice ?? rec?.listPrice ?? rec?.costPrice ?? 0);
-      const taxObj = rec?.taxes && rec.taxes.length > 0 ? rec.taxes[0] : null;
-      const taxRate = taxObj ? (Number(taxObj.amount) || 0) / 100 : 0;
-      const taxName = taxObj ? (taxObj.name || `${taxObj.amount}%`) : null;
+      const lineId = pickerModal.lineId;
+      // Product's own customer taxes right away; replaced below by the HSN taxes for the
+      // order date that fit the customer's state (CGST+SGST / IGST).
+      const ownTaxes = rec?.salesTaxes?.length ? rec.salesTaxes : rec?.taxes || [];
 
       setLines(prev =>
         prev.map(l => {
-          if (l.id !== pickerModal.lineId) return l;
+          if (l.id !== lineId) return l;
           return {
             ...l,
             productId: val,
             productName: lbl,
             unitPrice: price > 0 ? price : (l.unitPrice || 0),
-            taxId: taxObj ? taxObj.id : l.taxId,
-            taxRate: taxObj ? taxRate : l.taxRate,
-            taxName: taxObj ? taxName : l.taxName,
+            ...lineTaxState(ownTaxes),
           };
         }),
       );
-    } else if (pickerModal.field === 'lineTax') {
-      const amount = Number(rec?.amount) || 0;
-      const rate = rec?.amountType === 'percent' || !rec?.amountType ? amount / 100 : 0;
-      const taxLabel = rec?.name || (amount ? `${amount}%` : null);
 
-      setLines(prev =>
-        prev.map(l => {
-          if (l.id !== pickerModal.lineId) return l;
-          return {
-            ...l,
-            taxId: val,
-            taxRate: rate,
-            taxName: taxLabel,
-          };
-        }),
-      );
+      // HSN code → tax in effect on the order date (falls back to the product's taxes on the server).
+      if (val) {
+        productTaxesApi
+          .get(val, orderDate, customer?.value)
+          .then(res => {
+            const taxes = res?.saleTaxes || [];
+            if (res?.saleNote) Alert.alert('GST', res.saleNote);
+            setLines(prev =>
+              prev.map(l =>
+                // Skip if the user picked another product on this line meanwhile.
+                l.id === lineId && l.productId === val ? { ...l, ...lineTaxState(taxes) } : l,
+              ),
+            );
+          })
+          .catch(() => {});
+      }
+    } else if (pickerModal.field === 'lineTax') {
+      // Several taxes per line (CGST + SGST): picking a tax adds it, picking it again removes it.
+      if (rec || val) {
+        setLines(prev =>
+          prev.map(l => (l.id !== pickerModal.lineId ? l : toggleLineTax(l, rec || { id: val, name: lbl }))),
+        );
+      }
     }
     setPickerModal(p => ({ ...p, visible: false }));
   };
@@ -521,10 +555,6 @@ export default function SalesOrderFormScreen({ navigation, route }) {
       Alert.alert('Validation Error', 'Please select a Warehouse.');
       return;
     }
-    if (!division?.value) {
-      Alert.alert('Validation Error', 'Please select a Division.');
-      return;
-    }
     const hasEmptyProduct = lines.some(l => !l.productId && !l.productName);
     if (hasEmptyProduct) {
       Alert.alert('Validation Error', 'Please select a Product for each order line.');
@@ -535,7 +565,6 @@ export default function SalesOrderFormScreen({ navigation, route }) {
       orderType,
       customerId: customer.value,
       warehouseId: warehouse.value,
-      divisionId: division.value,
       currency,
       deliveryAddress: deliveryAddress.trim() || undefined,
       poRefNo: poRefNo.trim() || undefined,
@@ -550,7 +579,7 @@ export default function SalesOrderFormScreen({ navigation, route }) {
         quantity: Number(l.quantity) || 1,
         unitPrice: Number(l.unitPrice) || 0,
         discount: Number(l.discount) || 0,
-        taxId: l.taxId || undefined,
+        ...lineTaxPayload(l),
       })),
     };
 
@@ -602,311 +631,277 @@ export default function SalesOrderFormScreen({ navigation, route }) {
     }
   };
 
-  // Admin Approve Order -> Direct Customer Bill & Delivery Order
+  // Store a fresh order from the server and refresh the line cards from it
+  const applyOrder = order => {
+    if (!order) return;
+    setCurrentOrder(order);
+    if (Array.isArray(order.lines) && order.lines.length > 0) {
+      setLines(order.lines.map(mapOrderLine));
+    }
+  };
+
+  const openInvoice = inv => {
+    if (!inv?.id) return;
+    navigation.navigate(navigationScreen.CUSTOMER_INVOICE_DETAIL, {
+      invoice: inv,
+      invoiceId: inv.id,
+    });
+  };
+
+  // Confirm (Approve) the quotation. This creates the delivery order only;
+  // invoices are created afterwards with "Create Invoice" (Odoo flow).
   const handleApproveOrder = async () => {
     if (!currentOrder?.id) return;
     setActionLoading(true);
     try {
-      const res = await salesApi.approveOrder(currentOrder.id);
-      setCurrentOrder(res);
-      const bill = res?.customerInvoice;
-      const picking = res?.stockPicking;
+      const res = await withGstinWarning(proceed =>
+        salesApi.approveOrder(currentOrder.id, { gstinWarningProceed: proceed }),
+      );
+      if (!res) return;
+      applyOrder(res);
       Alert.alert(
-        'SO Approved!',
-        `Sales Order ${res.soNumber || res.name} approved!\n\n🧾 Customer Bill: ${bill?.invoiceNumber || 'Draft Bill'}\n📦 Delivery Order: ${picking?.name || 'Created'}\n\nInventory dispatch & Accounting entries are ready!`,
+        'Sales Order Confirmed',
+        `${res.soNumber || res.name} is confirmed.\n\n📦 Delivery Order: ${res?.stockPicking?.name || 'Created'}\n\nNext step: create an invoice (full bill, partial bill or down payment).`,
         [
-          { text: 'Stay Here', style: 'cancel' },
-          {
-            text: 'Open Customer Bill',
-            onPress: () => {
-              if (bill) {
-                navigation.navigate(navigationScreen.CUSTOMER_INVOICE_DETAIL, {
-                  invoice: bill,
-                  invoiceId: bill.id,
-                });
-              } else {
-                navigation.navigate(navigationScreen.CUSTOMER_INVOICES);
-              }
-            },
-          },
+          { text: 'Later', style: 'cancel' },
+          { text: 'Create Invoice', onPress: () => openInvoiceWizard(res) },
         ],
       );
     } catch (err) {
-      Alert.alert('Error', err?.response?.data?.message || 'Failed to approve Sales Order');
+      Alert.alert('Error', err?.response?.data?.message || 'Failed to confirm Sales Order');
     } finally {
       setActionLoading(false);
     }
   };
 
-  // Open Partial Invoicing Modal (Tarika B: Manual Partial Invoicing)
-  const openPartialInvoiceModal = () => {
-    if (!currentOrder) return;
-    const orderLines = currentOrder.lines || lines || [];
-    const modalLines = orderLines.map((l, idx) => {
-      const ordered = Number(l.orderedQuantity || l.quantity || 1);
-      const invoiced = Number(l.invoicedQuantity || 0);
-      const remaining = Number(
-        l.remainingQuantity !== undefined
-          ? l.remainingQuantity
-          : Math.max(0, ordered - invoiced),
-      );
-      const unitPrice = Number(l.unitPrice || 0);
-      const taxRate = l.taxRate || (l.tax ? (Number(l.tax.amount) || 0) / 100 : 0);
-      return {
-        id: l.id || `line-${idx}`,
-        lineId: l.id,
-        productId: l.productId || l.product?.id,
-        productName: l.productName || l.product?.name || l.description || 'Sales Item',
-        uom: l.uom || l.product?.uom?.name || 'Units',
-        orderedQuantity: ordered,
-        invoicedQuantity: invoiced,
-        remainingQuantity: remaining,
-        unitPrice,
-        taxRate,
-        taxId: l.taxId || l.tax?.id || null,
-        taxName: l.taxName || l.tax?.name || (taxRate ? `${taxRate * 100}%` : null),
-        discount: Number(l.discount || 0),
-        selected: remaining > 0,
-        invoicingQty: remaining > 0 ? String(remaining) : '0',
-      };
-    });
-    setPartialInvoiceLines(modalLines);
-    setPartialInvoiceModalVisible(true);
+  // ---------------------------------------------------------------------------
+  // Create Invoice wizard (Odoo: "Create invoices")
+  //   Regular invoice → Full bill (all remaining) or Partial bill (chosen qty)
+  //   Down payment (percentage) / Down payment (fixed amount)
+  // ---------------------------------------------------------------------------
+  const openInvoiceWizard = (order = currentOrder) => {
+    if (!order) return;
+    const orderLines = (order.lines || []).map(mapOrderLine);
+    setWizardLines(
+      orderLines.map(l => ({
+        ...l,
+        selected: l.qtyToInvoice > 0,
+        invoicingQty: l.qtyToInvoice > 0 ? String(l.qtyToInvoice) : '0',
+      })),
+    );
+    setInvoiceMethod('delivered');
+    setBillMode('full');
+    setDeductDownPayments(true);
+    setDownPaymentAmount('');
+    setInvoiceWizardVisible(true);
   };
 
-  const toggleSelectPartialLine = id => {
-    setPartialInvoiceLines(prev =>
+  const toggleWizardLine = id => {
+    setWizardLines(prev =>
       prev.map(l => (l.id === id ? { ...l, selected: !l.selected } : l)),
     );
   };
 
-  const updatePartialInvoicingQty = (id, text) => {
+  const setWizardQty = (id, text) => {
     const clean = text.replace(/[^0-9.]/g, '');
-    setPartialInvoiceLines(prev =>
-      prev.map(l => (l.id === id ? { ...l, invoicingQty: clean } : l)),
+    setWizardLines(prev =>
+      prev.map(l => (l.id === id ? { ...l, invoicingQty: clean, selected: true } : l)),
     );
   };
 
-  const stepPartialInvoicingQty = (id, delta) => {
-    setPartialInvoiceLines(prev =>
+  const stepWizardQty = (id, delta) => {
+    setWizardLines(prev =>
       prev.map(l => {
         if (l.id !== id) return l;
-        const cur = Number(l.invoicingQty) || 0;
-        const next = Math.max(0, cur + delta);
-        return { ...l, invoicingQty: String(next) };
+        const next = Math.min(
+          l.qtyToInvoice,
+          Math.max(0, (Number(l.invoicingQty) || 0) + delta),
+        );
+        return { ...l, invoicingQty: String(next), selected: next > 0 };
       }),
     );
   };
 
-  const setMaxPartialQty = id => {
-    setPartialInvoiceLines(prev =>
-      prev.map(l =>
-        l.id === id
-          ? {
-              ...l,
-              invoicingQty: String(Math.max(1, l.remainingQuantity || 1)),
-              selected: true,
-            }
-          : l,
-      ),
-    );
-  };
+  const orderTotal = Number(currentOrder?.amountTotal ?? currentOrder?.totalAmount ?? 0);
+  const amountLeftToInvoice = Number(currentOrder?.remainingAmountToInvoice ?? 0);
+  const downPaymentBalance = Number(currentOrder?.downPayment?.balanceTotal || 0);
 
-  const partialInvoiceTotals = useMemo(() => {
-    let untaxed = 0;
-    let taxTotal = 0;
-    let totalQty = 0;
-    partialInvoiceLines.forEach(l => {
-      if (!l.selected) return;
-      const qty = Number(l.invoicingQty) || 0;
-      if (qty <= 0) return;
-      totalQty += qty;
-      const base = qty * l.unitPrice;
-      const disc = base * ((Number(l.discount) || 0) / 100);
-      const taxable = base - disc;
-      const tx = taxable * (Number(l.taxRate) || 0);
-      untaxed += taxable;
-      taxTotal += tx;
-    });
-    return {
-      untaxed,
-      tax: taxTotal,
-      total: untaxed + taxTotal,
-      totalQty,
-    };
-  }, [partialInvoiceLines]);
+  const wizardPreview = useMemo(() => {
+    if (invoiceMethod === 'delivered') {
+      let untaxed = 0;
+      let tax = 0;
+      let qty = 0;
+      wizardLines.forEach(l => {
+        const q =
+          billMode === 'full'
+            ? l.qtyToInvoice
+            : l.selected
+            ? Number(l.invoicingQty) || 0
+            : 0;
+        if (q <= 0) return;
+        const sub = q * l.unitPrice * (1 - (Number(l.discount) || 0) / 100);
+        untaxed += sub;
+        tax += sub * (Number(l.taxRate) || 0);
+        qty += q;
+      });
+      const gross = untaxed + tax;
+      // Server deducts per tax and never below zero; this is the same cap
+      const deduction = deductDownPayments ? Math.min(downPaymentBalance, gross) : 0;
+      return { untaxed, tax, deduction, total: gross - deduction, qty };
+    }
+    const v = Number(downPaymentAmount) || 0;
+    const total = invoiceMethod === 'percentage' ? (orderTotal * v) / 100 : v;
+    return { untaxed: null, tax: null, deduction: 0, total, qty: 0 };
+  }, [
+    invoiceMethod,
+    billMode,
+    wizardLines,
+    deductDownPayments,
+    downPaymentBalance,
+    downPaymentAmount,
+    orderTotal,
+  ]);
 
-  const handleConfirmCreatePartialInvoice = async () => {
+  const submitInvoice = async openAfter => {
     if (!currentOrder?.id) return;
-    const selectedItems = partialInvoiceLines.filter(
-      l => l.selected && Number(l.invoicingQty) > 0,
-    );
 
-    if (selectedItems.length === 0) {
-      Alert.alert(
-        'No Items to Invoice',
-        'Please select at least one item with a quantity greater than 0 to generate a Customer Bill.',
-      );
-      return;
-    }
-
-    const exceeds = selectedItems.find(
-      l => l.remainingQuantity > 0 && Number(l.invoicingQty) > l.remainingQuantity,
-    );
-    if (exceeds) {
-      Alert.alert(
-        'Quantity Exceeds Remaining',
-        `Invoicing quantity for "${exceeds.productName}" (${exceeds.invoicingQty}) is greater than remaining quantity (${exceeds.remainingQuantity}).\n\nWould you like to proceed anyway?`,
-        [
-          { text: 'Cancel', style: 'cancel' },
-          {
-            text: 'Proceed',
-            onPress: () => submitPartialInvoice(selectedItems),
-          },
-        ],
-      );
-      return;
-    }
-
-    await submitPartialInvoice(selectedItems);
-  };
-
-  const submitPartialInvoice = async selectedItems => {
-    setCreatingInvoice(true);
-    try {
-      const payload = {
-        lines: selectedItems.map(l => ({
-          lineId: l.lineId,
-          productId: l.productId,
-          quantity: Number(l.invoicingQty),
-          unitPrice: l.unitPrice,
-        })),
-      };
-      const updated = await salesApi.createInvoice(currentOrder.id, payload);
-      setPartialInvoiceModalVisible(false);
-      setCurrentOrder(updated);
-
-      if (Array.isArray(updated.lines) && updated.lines.length > 0) {
-        setLines(
-          updated.lines.map((l, idx) => {
-            const rate = l.tax ? (Number(l.tax.amount) || 0) / 100 : 0;
-            return {
-              id: l.id || `line-${idx}`,
-              productId: l.productId || l.product?.id,
-              productName: l.productName || l.product?.name || l.description || 'Sales Item',
-              quantity: Number(l.quantity || 1),
-              orderedQuantity: Number(l.orderedQuantity || l.quantity || 1),
-              invoicedQuantity: Number(l.invoicedQuantity || 0),
-              remainingQuantity: Number(
-                l.remainingQuantity !== undefined
-                  ? l.remainingQuantity
-                  : Math.max(0, (l.orderedQuantity || l.quantity || 1) - (l.invoicedQuantity || 0)),
-              ),
-              unitPrice: Number(l.unitPrice || 0),
-              discount: Number(l.discount || 0),
-              taxId: l.taxId || l.tax?.id || null,
-              taxRate: rate,
-              taxName: l.tax?.name || (l.tax?.amount ? `${l.tax.amount}%` : null),
-            };
-          }),
-        );
+    let payload;
+    if (invoiceMethod === 'delivered') {
+      let chosen = [];
+      if (billMode === 'partial') {
+        chosen = wizardLines.filter(l => l.selected && Number(l.invoicingQty) > 0);
+        if (chosen.length === 0) {
+          Alert.alert('Nothing Selected', 'Select at least one product and enter a quantity greater than 0.');
+          return;
+        }
+        const tooMuch = chosen.find(l => Number(l.invoicingQty) > l.qtyToInvoice);
+        if (tooMuch) {
+          Alert.alert(
+            'Quantity Too High',
+            `"${tooMuch.productName}": you can invoice at most ${tooMuch.qtyToInvoice} (ordered ${tooMuch.orderedQuantity}, already invoiced ${tooMuch.invoicedQuantity}).`,
+          );
+          return;
+        }
+      } else {
+        if (wizardPreview.qty <= 0) {
+          Alert.alert('Nothing to Invoice', 'All ordered quantities are already invoiced.');
+          return;
+        }
+        chosen = wizardLines.filter(l => l.qtyToInvoice > 0);
       }
 
-      const newBill = updated.customerInvoices?.[0] || updated.customerInvoice;
+      // Check stock availability on "Create Draft Invoice" press
+      const shortItems = chosen.filter(l => {
+        const reqQty =
+          billMode === 'partial'
+            ? Number(l.invoicingQty || 0)
+            : Number(l.qtyToInvoice || 0);
+        return (
+          reqQty > 0 &&
+          l.onHandQuantity !== undefined &&
+          Number(l.onHandQuantity) < reqQty
+        );
+      });
+
+      if (shortItems.length > 0) {
+        const details = shortItems
+          .map(l => {
+            const req =
+              billMode === 'partial'
+                ? Number(l.invoicingQty || 0)
+                : Number(l.qtyToInvoice || 0);
+            return `• ${l.productName}: Available ${l.onHandQuantity ?? 0}, Required ${req}`;
+          })
+          .join('\n');
+        Alert.alert(
+          'Stock not available for this action',
+          `Cannot create draft invoice because there is insufficient stock in the warehouse:\n\n${details}\n\nPlease add inventory or adjust the invoice quantity.`,
+          [{ text: 'OK', style: 'default' }],
+        );
+        return;
+      }
+
+      payload = {
+        advancePaymentMethod: 'delivered',
+        deductDownPayments,
+        ...(billMode === 'partial'
+          ? { lines: chosen.map(l => ({ lineId: l.id, quantity: Number(l.invoicingQty) })) }
+          : {}),
+      };
+    } else {
+      const v = Number(downPaymentAmount);
+      if (!(v > 0)) {
+        Alert.alert('Enter Amount', 'Enter the down payment amount.');
+        return;
+      }
+      if (invoiceMethod === 'percentage' && v > 100) {
+        Alert.alert('Invalid Percentage', 'The down payment cannot be more than 100%.');
+        return;
+      }
+      if (wizardPreview.total > amountLeftToInvoice + 0.01) {
+        Alert.alert(
+          'Amount Too High',
+          `The down payment (${currency} ${fmtMoney(wizardPreview.total)}) is more than the amount left to invoice (${currency} ${fmtMoney(amountLeftToInvoice)}).`,
+        );
+        return;
+      }
+      payload = { advancePaymentMethod: invoiceMethod, amount: v };
+    }
+
+    setCreatingInvoice(true);
+    setCreatingAction(openAfter ? 'view' : 'draft');
+    try {
+      const res = await salesApi.createInvoice(currentOrder.id, payload);
+      setInvoiceWizardVisible(false);
+      applyOrder(res);
+      const inv = res?.createdInvoice;
+      if (openAfter && inv) {
+        openInvoice(inv);
+        return;
+      }
       Alert.alert(
-        'Customer Bill Created!',
-        `Customer Bill (${newBill?.invoiceNumber || 'Draft Bill'}) for ${currency} ${Number(newBill?.amountTotal || partialInvoiceTotals.total).toLocaleString('en-IN', { minimumFractionDigits: 2 })} has been created!`,
+        'Draft Invoice Created',
+        `${DOC_TYPE_LABEL[inv?.documentType] || 'Invoice'} for ${currency} ${fmtMoney(inv?.amountTotal)} is saved as a draft.\n\nValidate it to post it to the ledger.`,
         [
           { text: 'Stay Here', style: 'cancel' },
-          {
-            text: 'Open Customer Bill',
-            onPress: () => {
-              if (newBill) {
-                navigation.navigate(navigationScreen.CUSTOMER_INVOICE_DETAIL, {
-                  invoice: newBill,
-                  invoiceId: newBill.id,
-                });
-              } else {
-                navigation.navigate(navigationScreen.CUSTOMER_INVOICES);
-              }
-            },
-          },
+          { text: 'Open Invoice', onPress: () => openInvoice(inv) },
         ],
       );
     } catch (err) {
-      Alert.alert('Error', err?.response?.data?.message || 'Failed to create Customer Bill');
+      const errMsg =
+        err?.response?.data?.message ||
+        err?.message ||
+        'Failed to create the invoice';
+      const isStockError =
+        errMsg.toLowerCase().includes('stock not available') ||
+        errMsg.toLowerCase().includes('out of stock');
+
+      if (isStockError) {
+        const cleanBody = errMsg.replace(
+          /^Stock not available for this action:?\s*/i,
+          '',
+        );
+        Alert.alert(
+          'Stock not available for this action',
+          cleanBody ||
+            'There is not enough inventory on hand in the warehouse for this action.',
+          [{ text: 'OK', style: 'default' }],
+        );
+      } else {
+        Alert.alert('Could Not Create Invoice', errMsg);
+      }
     } finally {
       setCreatingInvoice(false);
-    }
-  };
-
-  // Deliver Goods (Deduct Stock)
-  const handleDeliverGoods = async () => {
-    if (!currentOrder?.id) return;
-    const isAnyBillValidated =
-      currentOrder?.customerInvoices && currentOrder.customerInvoices.length > 0
-        ? currentOrder.customerInvoices.some(inv => {
-            const s = inv.state?.toLowerCase();
-            return s === 'open' || s === 'posted' || s === 'paid';
-          })
-        : currentOrder.customerInvoice?.state === 'open' ||
-          currentOrder.customerInvoice?.state === 'posted' ||
-          currentOrder.customerInvoice?.state === 'paid';
-
-    if (!isAnyBillValidated) {
-      Alert.alert(
-        'Invoice Validation Required',
-        `Stock delivery cannot be validated yet!\n\nAt least one Customer Bill must be validated before physical goods can be delivered out of warehouse stock.\n\nWould you like to open and validate the Customer Bill now?`,
-        [
-          { text: 'Cancel', style: 'cancel' },
-          {
-            text: 'Open Customer Bill',
-            onPress: () => {
-              const targetBill =
-                currentOrder.customerInvoices?.[0] || currentOrder.customerInvoice;
-              if (targetBill) {
-                navigation.navigate(navigationScreen.CUSTOMER_INVOICE_DETAIL, {
-                  invoice: targetBill,
-                  invoiceId: targetBill.id,
-                });
-              } else {
-                navigation.navigate(navigationScreen.CUSTOMER_INVOICES);
-              }
-            },
-          },
-        ],
-      );
-      return;
-    }
-
-    setActionLoading(true);
-    try {
-      const updated = await salesApi.deliverGoods(currentOrder.id);
-      setCurrentOrder(updated);
-      Alert.alert(
-        'Stock Updated!',
-        `Goods delivered for ${updated.soNumber || updated.name}!\n\nDelivery ${updated?.stockPicking?.name || ''} validated and deducted from Warehouse on-hand stock.`,
-      );
-    } catch (err) {
-      Alert.alert('Validation Error', err?.response?.data?.message || 'Failed to deliver goods');
-    } finally {
-      setActionLoading(false);
+      setCreatingAction(null);
     }
   };
 
   const currentState =
     currentOrder?.state === 'sale' ? 'approved' : currentOrder?.state || 'draft';
-  const anyBillValidated =
-    currentOrder?.customerInvoices && currentOrder.customerInvoices.length > 0
-      ? currentOrder.customerInvoices.some(inv => {
-          const s = inv.state?.toLowerCase();
-          return s === 'open' || s === 'posted' || s === 'paid';
-        })
-      : currentOrder?.customerInvoice?.state === 'open' ||
-        currentOrder?.customerInvoice?.state === 'posted' ||
-        currentOrder?.customerInvoice?.state === 'paid';
-
-  const isBillValidated = anyBillValidated;
+  const isConfirmed = currentState === 'approved' || currentState === 'done';
+  const linesEditable = !isEditing || currentState === 'draft';
+  const invoiceStatus =
+    INVOICE_STATUS[currentOrder?.invoiceStatus] || INVOICE_STATUS.no;
 
   const billsList =
     currentOrder?.customerInvoices && currentOrder.customerInvoices.length > 0
@@ -914,6 +909,8 @@ export default function SalesOrderFormScreen({ navigation, route }) {
       : currentOrder?.customerInvoice
       ? [currentOrder.customerInvoice]
       : [];
+  const invoiceDocsCount = billsList.filter(b => !b.isCreditNote).length;
+  const creditNoteCount = billsList.filter(b => b.isCreditNote).length;
 
   const renderBillsListItem = ({ item }) => {
     const isCompleted = item.state === 'open' || item.state === 'posted' || item.state === 'paid';
@@ -936,10 +933,18 @@ export default function SalesOrderFormScreen({ navigation, route }) {
         <View style={styles.invoiceCardTop}>
           <View style={{ flex: 1, marginRight: spacing.xs }}>
             <Text style={styles.invoiceCardNum}>
-              {item.invoiceNumber || 'Draft Customer Bill'}
+              {item.invoiceNumber || 'Draft'}
+            </Text>
+            <Text
+              style={[
+                styles.docTypeChip,
+                item.isCreditNote && styles.docTypeChipCredit,
+                item.isDownPaymentInvoice && styles.docTypeChipDown,
+              ]}>
+              {DOC_TYPE_LABEL[item.documentType] || 'Invoice'}
             </Text>
             <Text style={styles.invoiceCardDate}>
-              📅 Bill Date: {formatDate(item.invoiceDate || item.createdAt) || 'Today'}
+              📅 Date: {formatDate(item.invoiceDate || item.createdAt) || 'Today'}
               {item.dueDate ? ` · Due: ${formatDate(item.dueDate)}` : ''}
             </Text>
           </View>
@@ -977,10 +982,8 @@ export default function SalesOrderFormScreen({ navigation, route }) {
         {/* Bottom Amounts */}
         <View style={styles.invoiceCardBottom}>
           <Text style={styles.invoiceCardAmount}>
-            Total: {currency}{' '}
-            {Number(item.amountTotal || 0).toLocaleString('en-IN', {
-              minimumFractionDigits: 2,
-            })}
+            Total: {item.isCreditNote ? '− ' : ''}
+            {currency} {fmtMoney(item.amountTotal)}
           </Text>
           <Text style={styles.invoiceCardArrow}>
             {isCompleted ? 'View Bill & Voucher ›' : 'Edit / Validate ›'}
@@ -1009,7 +1012,15 @@ export default function SalesOrderFormScreen({ navigation, route }) {
         }}>
         <View style={styles.cardHeader}>
           <View style={{ flex: 1, marginRight: spacing.xs }}>
-            <Text style={styles.billNumber}>{item.invoiceNumber || 'Draft Bill'}</Text>
+            <Text style={styles.billNumber}>{item.invoiceNumber || 'Draft'}</Text>
+            <Text
+              style={[
+                styles.docTypeChip,
+                item.isCreditNote && styles.docTypeChipCredit,
+                item.isDownPaymentInvoice && styles.docTypeChipDown,
+              ]}>
+              {DOC_TYPE_LABEL[item.documentType] || 'Invoice'}
+            </Text>
             <Text style={styles.billDate}>
               📅 {formatDate(item.invoiceDate || item.createdAt) || 'Today'}
             </Text>
@@ -1092,7 +1103,7 @@ export default function SalesOrderFormScreen({ navigation, route }) {
                   styles.stepLine,
                   (currentState === 'to_approve' ||
                     currentState === 'sent_for_approval' ||
-                    currentState === 'approved') &&
+                    isConfirmed) &&
                     styles.stepLineActive,
                 ]}
               />
@@ -1102,7 +1113,7 @@ export default function SalesOrderFormScreen({ navigation, route }) {
                   styles.stepDot,
                   (currentState === 'to_approve' ||
                     currentState === 'sent_for_approval' ||
-                    currentState === 'approved') &&
+                    isConfirmed) &&
                     styles.stepActive,
                 ]}>
                 <Text style={styles.stepDotNum}>2</Text>
@@ -1112,38 +1123,71 @@ export default function SalesOrderFormScreen({ navigation, route }) {
               <View
                 style={[
                   styles.stepLine,
-                  currentState === 'approved' && styles.stepLineActive,
+                  isConfirmed && styles.stepLineActive,
                 ]}
               />
 
               <View
                 style={[
                   styles.stepDot,
-                  currentState === 'approved' && styles.stepActiveSuccess,
+                  isConfirmed && styles.stepActiveSuccess,
                 ]}>
                 <Text style={styles.stepDotNum}>✓</Text>
               </View>
-              <Text style={styles.stepLabel}>Approved</Text>
+              <Text style={styles.stepLabel}>
+                {currentState === 'done' ? 'Done' : 'Confirmed'}
+              </Text>
             </View>
 
-            {/* Direct Bill Linked Button */}
-            {((currentOrder?.customerInvoices && currentOrder.customerInvoices.length > 0) || currentOrder?.customerInvoice) ? (
+            {/* Invoicing status + smart buttons (Odoo style) */}
+            {isConfirmed && (
+              <View style={styles.invoiceStatusRow}>
+                <Text style={styles.invoiceStatusLabel}>Invoice Status</Text>
+                <View style={[styles.invoiceStatusPill, { backgroundColor: invoiceStatus.bg }]}>
+                  <Text style={[styles.invoiceStatusText, { color: invoiceStatus.fg }]}>
+                    {invoiceStatus.label}
+                  </Text>
+                </View>
+              </View>
+            )}
+
+            {isConfirmed && (
+              <View style={styles.smartButtonRow}>
+                <TouchableOpacity
+                  style={styles.smartButton}
+                  activeOpacity={0.8}
+                  disabled={billsList.length === 0}
+                  onPress={() => setInvoicesModalVisible(true)}>
+                  <Text style={styles.smartButtonCount}>{invoiceDocsCount}</Text>
+                  <Text style={styles.smartButtonLabel}>
+                    Invoices{creditNoteCount ? ` · ${creditNoteCount} CN` : ''}
+                  </Text>
+                </TouchableOpacity>
+                <View style={styles.smartButton}>
+                  <Text style={styles.smartButtonCount}>
+                    {currency} {fmtMoney(currentOrder?.totalInvoicedAmount)}
+                  </Text>
+                  <Text style={styles.smartButtonLabel}>
+                    Invoiced of {currency} {fmtMoney(orderTotal)}
+                  </Text>
+                </View>
+              </View>
+            )}
+
+            {isConfirmed && downPaymentBalance > 0.005 && (
+              <Text style={styles.downPaymentNote}>
+                Down payments not yet deducted: {currency} {fmtMoney(downPaymentBalance)}
+              </Text>
+            )}
+
+            {currentState === 'approved' && currentOrder?.canCreateInvoice && (
               <TouchableOpacity
                 style={styles.linkedBillBtn}
-                onPress={() => setInvoicesModalVisible(true)}>
-                <Text style={styles.linkedBillBtnText}>
-                  🧾 View Customer Bills ({(currentOrder.customerInvoices?.length || (currentOrder.customerInvoice ? 1 : 0))}) ›
-                </Text>
+                activeOpacity={0.85}
+                onPress={() => openInvoiceWizard()}>
+                <Text style={styles.linkedBillBtnText}>🧾 Create Invoice ›</Text>
               </TouchableOpacity>
-            ) : (currentState === 'approved' || currentState === 'sale') ? (
-              <TouchableOpacity
-                style={styles.linkedBillBtnOutline}
-                onPress={openPartialInvoiceModal}>
-                <Text style={styles.linkedBillBtnOutlineText}>
-                  🛒 + Create First Customer Bill (Invoicing Cart) ›
-                </Text>
-              </TouchableOpacity>
-            ) : null}
+            )}
 
             {/* Linked Delivery Order & Goods Dispatch */}
             {currentOrder?.stockPicking && (
@@ -1166,28 +1210,15 @@ export default function SalesOrderFormScreen({ navigation, route }) {
                       ✓ Goods Delivered & Warehouse Stock Updated
                     </Text>
                   </View>
-                ) : (
-                  <TouchableOpacity
-                    style={[
-                      styles.btnReceiveGoods,
-                      !anyBillValidated && styles.btnReceiveGoodsLocked,
-                    ]}
-                    activeOpacity={0.8}
-                    disabled={actionLoading}
-                    onPress={handleDeliverGoods}>
-                    <Text
-                      style={[
-                        styles.btnReceiveGoodsText,
-                        !anyBillValidated && styles.btnReceiveGoodsTextLocked,
-                      ]}>
-                      {actionLoading
-                        ? 'Delivering...'
-                        : anyBillValidated
-                        ? '📦 Deliver Goods (Update Warehouse Stock) ✓'
-                        : '🔒 Validate Bill First to Deliver Stock'}
+                ) : currentState === 'approved' ? (
+                  // No "Deliver Goods" button: the server delivers as soon as
+                  // every ordered item is invoiced and the invoices are validated.
+                  <View style={[styles.btnReceiveGoods, styles.btnReceiveGoodsLocked]}>
+                    <Text style={[styles.btnReceiveGoodsText, styles.btnReceiveGoodsTextLocked]}>
+                      🚚 Goods are delivered automatically once all items are invoiced & validated
                     </Text>
-                  </TouchableOpacity>
-                )}
+                  </View>
+                ) : null}
               </View>
             )}
           </View>
@@ -1217,7 +1248,7 @@ export default function SalesOrderFormScreen({ navigation, route }) {
           </Text>
         </View>
 
-        {/* 2. CORE DETAILS: Customer, Warehouse, Division */}
+        {/* 2. CORE DETAILS: Customer, Warehouse */}
         <View style={[styles.card, shadows.sm]}>
           <Text style={styles.cardSectionTitle}>SALE PARTNERS & LOCATIONS</Text>
 
@@ -1271,24 +1302,6 @@ export default function SalesOrderFormScreen({ navigation, route }) {
               <Text style={styles.addressBoxContent}>{warehouse.address}</Text>
             </View>
           ) : null}
-
-          {/* Division */}
-          <Text style={[styles.inputLabel, { marginTop: spacing.md }]}>Division *</Text>
-          <TouchableOpacity
-            style={styles.pickerTrigger}
-            onPress={() =>
-              setPickerModal({
-                visible: true,
-                title: 'Select Division',
-                relation: 'divisions',
-                field: 'division',
-              })
-            }>
-            <Text style={division?.label ? styles.pickerTriggerText : styles.pickerPlaceholder}>
-              {division?.label || 'Select Division...'}
-            </Text>
-            <Text style={styles.triggerChevron}>⌄</Text>
-          </TouchableOpacity>
 
           {/* Delivery Address (Destination) */}
           <Text style={[styles.inputLabel, { marginTop: spacing.md }]}>
@@ -1394,16 +1407,66 @@ export default function SalesOrderFormScreen({ navigation, route }) {
         <View style={[styles.card, shadows.sm]}>
           <View style={styles.linesHeaderRow}>
             <Text style={styles.cardSectionTitle}>ORDER PRODUCTS & QUANTITIES</Text>
-            <TouchableOpacity style={styles.addLineBtn} onPress={handleAddLine}>
-              <Text style={styles.addLineBtnText}>+ Add Item</Text>
-            </TouchableOpacity>
+            {linesEditable && (
+              <TouchableOpacity style={styles.addLineBtn} onPress={handleAddLine}>
+                <Text style={styles.addLineBtnText}>+ Add Item</Text>
+              </TouchableOpacity>
+            )}
           </View>
 
           {lines.map((l, index) => {
             const lineSubtotal = (Number(l.quantity) || 0) * (Number(l.unitPrice) || 0);
             const lineDisc = lineSubtotal * ((Number(l.discount) || 0) / 100);
             const lineTaxable = lineSubtotal - lineDisc;
-            const lineTaxAmount = lineTaxable * (Number(l.taxRate) || 0);
+            const lineTaxAmount = previewLineTax(l, lineTaxable, l.quantity);
+
+            if (!linesEditable) {
+              const done = l.qtyToInvoice <= 0;
+              return (
+                <View key={l.id} style={styles.lineCard}>
+                  <View style={styles.lineTop}>
+                    <Text style={styles.lineIndex}>#{index + 1}</Text>
+                    <Text style={[styles.productSelectText, { flex: 1 }]} numberOfLines={2}>
+                      {l.productName}
+                    </Text>
+                    <Text style={styles.roLineAmount}>
+                      {currency} {fmtMoney(lineTaxable + lineTaxAmount)}
+                    </Text>
+                  </View>
+                  <Text style={styles.roLineMeta}>
+                    {l.quantity} {l.uom} × {currency} {fmtMoney(l.unitPrice)}
+                    {Number(l.discount) > 0 ? `  •  Disc ${Number(l.discount)}%` : ""}
+                    {l.taxName ? `  •  ${l.taxName}` : ""}
+                  </Text>
+                  {isConfirmed && (
+                    <View style={styles.qtyStatsRow}>
+                      <View style={styles.qtyStat}>
+                        <Text style={styles.qtyStatLabel}>Ordered</Text>
+                        <Text style={styles.qtyStatValue}>{l.orderedQuantity}</Text>
+                      </View>
+                      <View style={styles.qtyStat}>
+                        <Text style={styles.qtyStatLabel}>Delivered</Text>
+                        <Text style={styles.qtyStatValue}>{l.deliveredQuantity}</Text>
+                      </View>
+                      <View style={styles.qtyStat}>
+                        <Text style={styles.qtyStatLabel}>Invoiced</Text>
+                        <Text style={styles.qtyStatValue}>{l.invoicedQuantity}</Text>
+                      </View>
+                      <View style={styles.qtyStat}>
+                        <Text style={styles.qtyStatLabel}>To Invoice</Text>
+                        <Text
+                          style={[
+                            styles.qtyStatValue,
+                            { color: done ? "#15803D" : "#B45309" },
+                          ]}>
+                          {done ? "✓ 0" : l.qtyToInvoice}
+                        </Text>
+                      </View>
+                    </View>
+                  )}
+                </View>
+              );
+            }
 
             return (
               <View key={l.id} style={styles.lineCard}>
@@ -1432,27 +1495,6 @@ export default function SalesOrderFormScreen({ navigation, route }) {
                     <Text style={styles.triggerChevron}>⌄</Text>
                   </TouchableOpacity>
 
-                  {currentState === 'approved' ? (
-                    <View
-                      style={[
-                        styles.invoicedBadgeWrap,
-                        (l.remainingQuantity ?? Math.max(0, (l.orderedQuantity || l.quantity) - (l.invoicedQuantity || 0))) === 0
-                          ? styles.invoicedBadgeComplete
-                          : styles.invoicedBadgePending,
-                      ]}>
-                      <Text
-                        style={[
-                          styles.invoicedBadgeText,
-                          (l.remainingQuantity ?? Math.max(0, (l.orderedQuantity || l.quantity) - (l.invoicedQuantity || 0))) === 0
-                            ? styles.invoicedBadgeTextComplete
-                            : styles.invoicedBadgeTextPending,
-                        ]}>
-                        {(l.remainingQuantity ?? Math.max(0, (l.orderedQuantity || l.quantity) - (l.invoicedQuantity || 0))) === 0
-                          ? `✓ Fully Invoiced (${l.invoicedQuantity || l.quantity} / ${l.orderedQuantity || l.quantity})`
-                          : `📦 Invoiced: ${l.invoicedQuantity || 0} / ${l.orderedQuantity || l.quantity} (Remaining: ${l.remainingQuantity ?? Math.max(0, (l.orderedQuantity || l.quantity) - (l.invoicedQuantity || 0))})`}
-                      </Text>
-                    </View>
-                  ) : null}
 
                   {lines.length > 1 && (
                     <TouchableOpacity
@@ -1473,7 +1515,16 @@ export default function SalesOrderFormScreen({ navigation, route }) {
                         onPress={() => handleUpdateLineQty(l.id, -1)}>
                         <Text style={styles.stepBtnText}>−</Text>
                       </TouchableOpacity>
-                      <Text style={styles.qtyVal}>{l.quantity}</Text>
+                      <TextInput
+                        style={styles.qtyInput}
+                        keyboardType="decimal-pad"
+                        value={String(l.quantity ?? '')}
+                        onChangeText={val => handleTypeLineQty(l.id, val)}
+                        onBlur={() => handleBlurLineQty(l.id)}
+                        selectTextOnFocus
+                        maxLength={10}
+                        accessibilityLabel="Quantity"
+                      />
                       <TouchableOpacity
                         style={styles.stepBtn}
                         onPress={() => handleUpdateLineQty(l.id, 1)}>
@@ -1531,7 +1582,7 @@ export default function SalesOrderFormScreen({ navigation, route }) {
                           })
                         }>
                         <Text style={styles.selectedTaxText}>
-                          🧾 {l.taxName} ({(Number(l.taxRate || 0) * 100).toFixed(0)}%)
+                          🧾 {lineTaxLabel(l)}  ＋ add / remove
                         </Text>
                         <Text style={styles.selectedTaxSub}>
                           +{currency} {lineTaxAmount.toFixed(2)}
@@ -1557,7 +1608,7 @@ export default function SalesOrderFormScreen({ navigation, route }) {
                           params: { typeTaxUse: 'sale' },
                         })
                       }>
-                      <Text style={styles.taxSelectBtnText}>+ Select Tax (None)</Text>
+                      <Text style={styles.taxSelectBtnText}>+ Select Taxes (None)</Text>
                     </TouchableOpacity>
                   )}
                 </View>
@@ -1645,43 +1696,40 @@ export default function SalesOrderFormScreen({ navigation, route }) {
 
           {isEditing && (currentState === 'to_approve' || currentState === 'sent_for_approval') && (
             <View style={{ gap: spacing.sm }}>
+              {/* Only draft quotations can be edited, so no "Save" here */}
               <Button
-                title="Admin Approve (Generate Direct Bill) ✓"
+                title="Approve & Confirm Order ✓"
                 variant="secondary"
                 loading={actionLoading}
                 onPress={handleApproveOrder}
               />
-              <Button
-                title="Save Draft Changes"
-                variant="outline"
-                loading={submitting}
-                onPress={() => handleSave(false)}
-              />
             </View>
           )}
 
-          {isEditing && (currentState === 'approved' || currentState === 'sale') && (
+          {isEditing && currentState === 'approved' && (
             <View style={{ gap: spacing.sm }}>
-              <View style={styles.receiptDoneBanner}>
-                <Text style={styles.receiptDoneBannerText}>
-                  ✓ Sale Order Approved & Confirmed
-                </Text>
-              </View>
+              {currentOrder?.canCreateInvoice ? (
+                <Button
+                  title="🧾 Create Invoice"
+                  variant="primary"
+                  loading={creatingInvoice}
+                  onPress={() => openInvoiceWizard()}
+                />
+              ) : (
+                <View style={styles.receiptDoneBanner}>
+                  <Text style={styles.receiptDoneBannerText}>
+                    ✓ Fully Invoiced
+                  </Text>
+                </View>
+              )}
+            </View>
+          )}
 
-              <Button
-                title={
-                  creatingInvoice
-                    ? 'Generating Customer Bill...'
-                    : currentOrder?.isFullyInvoiced
-                    ? '✓ All Items Invoiced (+ Extra Bill)'
-                    : currentOrder?.customerInvoices && currentOrder.customerInvoices.length > 0
-                    ? '🛒 Open Invoicing Cart (+ Another Bill)'
-                    : '🛒 Open Invoicing Cart (+ Create Bill)'
-                }
-                variant={currentOrder?.isFullyInvoiced ? 'outline' : 'primary'}
-                loading={creatingInvoice}
-                onPress={openPartialInvoiceModal}
-              />
+          {isEditing && currentState === 'done' && (
+            <View style={styles.receiptDoneBanner}>
+              <Text style={styles.receiptDoneBannerText}>
+                ✓ Done — invoiced and delivered
+              </Text>
             </View>
           )}
         </View>
@@ -1715,7 +1763,7 @@ export default function SalesOrderFormScreen({ navigation, route }) {
           <View style={styles.soBillingProgressCard}>
             <View style={styles.soProgressRow}>
               <View style={{ flex: 1 }}>
-                <Text style={styles.soProgressTitle}>SO BILLING PROGRESS</Text>
+                <Text style={styles.soProgressTitle}>INVOICED (NET OF CREDIT NOTES)</Text>
                 <Text style={styles.soProgressAmount}>
                   Billed: {currency}{' '}
                   {Number(currentOrder?.totalInvoicedAmount || 0).toLocaleString(
@@ -1801,289 +1849,408 @@ export default function SalesOrderFormScreen({ navigation, route }) {
             }
             ListFooterComponent={
               <View style={{ marginTop: spacing.md, paddingBottom: spacing.xl * 2 }}>
-                {!currentOrder?.isFullyInvoiced ? (
+                {currentOrder?.canCreateInvoice ? (
                   <View style={styles.modalCreateNextBox}>
                     <Text style={styles.modalCreateNextTitle}>
-                      🛍️ Items Remaining to Bill
+                      Items Left to Invoice
                     </Text>
                     <Text style={styles.modalCreateNextDesc}>
-                      Order has unbilled quantities. Open cart to create subsequent invoice:
+                      Some ordered quantities are not invoiced yet.
                     </Text>
                     <Button
-                      title="🛒 Open Invoicing Cart (+ Create Next Bill)"
+                      title="🧾 Create Invoice"
                       variant="primary"
                       onPress={() => {
                         setInvoicesModalVisible(false);
-                        openPartialInvoiceModal();
+                        openInvoiceWizard();
                       }}
                     />
                   </View>
-                ) : (
+                ) : currentOrder?.isFullyInvoiced ? (
                   <View style={styles.modalCompleteBox}>
                     <Text style={styles.modalCompleteTitle}>
                       ✓ All Items Fully Invoiced
                     </Text>
                     <Text style={styles.modalCompleteDesc}>
-                      All ordered products and quantities on this SO have been invoiced.
+                      Every ordered quantity is invoiced. To bill less, open an invoice and create a credit note.
                     </Text>
-                    <Button
-                      title="+ Create Additional Bill (If needed)"
-                      variant="outline"
-                      onPress={() => {
-                        setInvoicesModalVisible(false);
-                        openPartialInvoiceModal();
-                      }}
-                    />
                   </View>
-                )}
+                ) : null}
               </View>
             }
           />
         </SafeAreaView>
       </Modal>
 
-      {/* Partial Invoicing Modal (Tarika B: Manual Partial Invoicing) */}
+      {/* Create Invoice wizard (Odoo "Create invoices") */}
       <Modal
-        visible={partialInvoiceModalVisible}
+        visible={invoiceWizardVisible}
         animationType="slide"
         presentationStyle="pageSheet"
-        onRequestClose={() => setPartialInvoiceModalVisible(false)}>
+        onRequestClose={() => setInvoiceWizardVisible(false)}>
         <SafeAreaView style={styles.modalSafe} edges={['top', 'bottom', 'left', 'right']}>
           <View style={styles.modalHeader}>
             <View style={{ flex: 1 }}>
-              <Text style={styles.modalHeaderTitle}>🛒 Invoicing Cart</Text>
+              <Text style={styles.modalHeaderTitle}>Create Invoice</Text>
               <Text style={styles.modalSubtitle}>
-                {currentOrder?.soNumber || currentOrder?.name || 'Sales Order'} • Unbilled Items Cart
+                {currentOrder?.soNumber || currentOrder?.name || 'Sales Order'} • Left to invoice:{' '}
+                {currency} {fmtMoney(amountLeftToInvoice)}
               </Text>
             </View>
             <TouchableOpacity
-              onPress={() => setPartialInvoiceModalVisible(false)}
+              onPress={() => setInvoiceWizardVisible(false)}
               hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}>
               <Text style={styles.modalCloseText}>✕ Close</Text>
             </TouchableOpacity>
           </View>
 
-          <View style={styles.partialInfoBanner}>
-            <Text style={styles.partialInfoBannerText}>
-              🛍️ Invoicing Cart: Jo products ya quantity bachi hui hai, aap unhe edit karke is bill me shamil kar sakte hain. Bachi hui quantity agle bill ke liye cart me rahegi.
-            </Text>
-          </View>
-
-          <FlatList
-            data={partialInvoiceLines}
-            keyExtractor={item => item.id}
-            contentContainerStyle={styles.partialListContainer}
-            renderItem={({ item }) => {
-              const isFullyDone = item.remainingQuantity <= 0;
-              const lineTotal =
-                (Number(item.invoicingQty) || 0) *
-                item.unitPrice *
-                (1 - item.discount / 100) *
-                (1 + item.taxRate);
-
+          <ScrollView
+            contentContainerStyle={styles.wizardScroll}
+            keyboardShouldPersistTaps="handled">
+            {/* 1. What to invoice */}
+            <Text style={styles.wizardSectionTitle}>CREATE INVOICE</Text>
+            {[
+              {
+                key: 'delivered',
+                label: 'Regular invoice',
+                desc: 'Bill the products on the order: all remaining quantities, or only some.',
+              },
+              // {
+              //   key: 'percentage',
+              //   label: 'Down payment (percentage)',
+              //   desc: 'Advance invoice for a % of the order total. Deducted from later invoices.',
+              // },
+              // {
+              //   key: 'fixed',
+              //   label: 'Down payment (fixed amount)',
+              //   desc: 'Advance invoice for a fixed amount (tax included). Deducted later.',
+              // },
+            ].map(opt => {
+              const active = invoiceMethod === opt.key;
               return (
-                <View
-                  style={[
-                    styles.partialCard,
-                    item.selected && !isFullyDone && styles.partialCardSelected,
-                    isFullyDone && styles.partialCardDisabled,
-                  ]}>
-                  {/* Top: Checkbox + Product Name + Status Badge */}
-                  <View style={styles.partialCardHeader}>
-                    <TouchableOpacity
+                <TouchableOpacity
+                  key={opt.key}
+                  style={[styles.methodOption, active && styles.methodOptionActive]}
+                  activeOpacity={0.8}
+                  onPress={() => setInvoiceMethod(opt.key)}>
+                  <View style={[styles.radioOuter, active && styles.radioOuterActive]}>
+                    {active && <View style={styles.radioInner} />}
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.methodLabel}>{opt.label}</Text>
+                    <Text style={styles.methodDesc}>{opt.desc}</Text>
+                  </View>
+                </TouchableOpacity>
+              );
+            })}
+
+            {/* 2a. Regular invoice: full or partial bill */}
+            {invoiceMethod === 'delivered' && (
+              <>
+                <View style={styles.billModeRow}>
+                  {[
+                    { key: 'full', label: 'Full Bill', sub: 'All remaining qty' },
+                    { key: 'partial', label: 'Partial Bill', sub: 'Choose qty' },
+                  ].map(m => {
+                    const active = billMode === m.key;
+                    return (
+                      <TouchableOpacity
+                        key={m.key}
+                        style={[styles.billModeBtn, active && styles.billModeBtnActive]}
+                        activeOpacity={0.8}
+                        onPress={() => setBillMode(m.key)}>
+                        <Text style={[styles.billModeText, active && styles.billModeTextActive]}>
+                          {m.label}
+                        </Text>
+                        <Text style={[styles.billModeSub, active && styles.billModeTextActive]}>
+                          {m.sub}
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+
+                {wizardLines.map(item => {
+                  const nothingLeft = item.qtyToInvoice <= 0;
+                  const selected = billMode === 'full' ? !nothingLeft : item.selected && !nothingLeft;
+                  const qtyNow =
+                    billMode === 'full' ? item.qtyToInvoice : Number(item.invoicingQty) || 0;
+                  const lineTotal =
+                    qtyNow *
+                    item.unitPrice *
+                    (1 - (Number(item.discount) || 0) / 100) *
+                    (1 + (Number(item.taxRate) || 0));
+
+                  return (
+                    <View
+                      key={item.id}
                       style={[
-                        styles.partialCheckbox,
-                        item.selected && styles.partialCheckboxActive,
-                        isFullyDone && styles.partialCheckboxDisabled,
-                      ]}
-                      disabled={isFullyDone}
-                      onPress={() => toggleSelectPartialLine(item.id)}>
-                      <Text style={styles.partialCheckboxTick}>
-                        {item.selected ? '✓' : ''}
-                      </Text>
-                    </TouchableOpacity>
-
-                    <View style={{ flex: 1, marginLeft: spacing.sm }}>
-                      <Text style={styles.partialProductName} numberOfLines={1}>
-                        {item.productName}
-                      </Text>
-                      <Text style={styles.partialUomText}>
-                        Unit: {item.uom} • Price: {currency}{' '}
-                        {item.unitPrice.toLocaleString('en-IN', {
-                          minimumFractionDigits: 2,
-                        })}
-                        {item.taxName ? ` (+${item.taxName} Tax)` : ''}
-                      </Text>
-                    </View>
-
-                    {isFullyDone ? (
-                      <View style={styles.badgeDone}>
-                        <Text style={styles.badgeDoneText}>✓ Done</Text>
-                      </View>
-                    ) : (
-                      <View style={styles.badgePending}>
-                        <Text style={styles.badgePendingText}>
-                          Rem: {item.remainingQuantity}
-                        </Text>
-                      </View>
-                    )}
-                  </View>
-
-                  {/* Quantities summary row */}
-                  <View style={styles.partialStatsRow}>
-                    <View style={styles.partialStatCol}>
-                      <Text style={styles.partialStatLabel}>Ordered</Text>
-                      <Text style={styles.partialStatValue}>
-                        {item.orderedQuantity}
-                      </Text>
-                    </View>
-                    <View style={styles.partialStatDivider} />
-                    <View style={styles.partialStatCol}>
-                      <Text style={styles.partialStatLabel}>Invoiced</Text>
-                      <Text style={styles.partialStatValue}>
-                        {item.invoicedQuantity}
-                      </Text>
-                    </View>
-                    <View style={styles.partialStatDivider} />
-                    <View style={styles.partialStatCol}>
-                      <Text style={styles.partialStatLabel}>Remaining</Text>
-                      <Text
-                        style={[
-                          styles.partialStatValue,
-                          {
-                            color:
-                              item.remainingQuantity > 0 ? '#B45309' : '#059669',
-                          },
-                        ]}>
-                        {item.remainingQuantity}
-                      </Text>
-                    </View>
-                  </View>
-
-                  {/* Invoicing Qty Stepper / Input */}
-                  {!isFullyDone && item.selected && (
-                    <View style={styles.partialInputSection}>
-                      <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
-                        <Text style={styles.partialInputLabel}>
-                          Quantity to Bill Now:
-                        </Text>
-                        <TouchableOpacity
-                          style={styles.cartMaxBtn}
-                          onPress={() => setMaxPartialQty(item.id)}>
-                          <Text style={styles.cartMaxBtnText}>
-                            Max ({item.remainingQuantity})
+                        styles.partialCard,
+                        selected && styles.partialCardSelected,
+                        nothingLeft && styles.partialCardDisabled,
+                      ]}>
+                      <View style={styles.partialCardHeader}>
+                        {billMode === 'partial' && (
+                          <TouchableOpacity
+                            style={[
+                              styles.partialCheckbox,
+                              selected && styles.partialCheckboxActive,
+                              nothingLeft && styles.partialCheckboxDisabled,
+                            ]}
+                            disabled={nothingLeft}
+                            onPress={() => toggleWizardLine(item.id)}>
+                            <Text style={styles.partialCheckboxTick}>{selected ? '✓' : ''}</Text>
+                          </TouchableOpacity>
+                        )}
+                        <View style={{ flex: 1, marginLeft: billMode === 'partial' ? spacing.sm : 0 }}>
+                          <Text style={styles.partialProductName} numberOfLines={1}>
+                            {item.productName}
                           </Text>
-                        </TouchableOpacity>
-                      </View>
-                      <View style={styles.partialQtyRow}>
-                        <TouchableOpacity
-                          style={styles.qtyStepBtn}
-                          onPress={() => stepPartialInvoicingQty(item.id, -1)}>
-                          <Text style={styles.qtyStepBtnText}>-</Text>
-                        </TouchableOpacity>
-
-                        <TextInput
-                          style={styles.partialQtyInput}
-                          keyboardType="numeric"
-                          value={item.invoicingQty}
-                          onChangeText={txt =>
-                            updatePartialInvoicingQty(item.id, txt)
-                          }
-                          selectTextOnFocus
-                        />
-
-                        <TouchableOpacity
-                          style={styles.qtyStepBtn}
-                          onPress={() => stepPartialInvoicingQty(item.id, 1)}>
-                          <Text style={styles.qtyStepBtnText}>+</Text>
-                        </TouchableOpacity>
-
-                        <View style={{ flex: 1, alignItems: 'flex-end' }}>
-                          <Text style={styles.partialLineTotalLabel}>
-                            Line Total
+                          <Text style={styles.partialUomText}>
+                            {currency} {fmtMoney(item.unitPrice)} / {item.uom}
+                            {Number(item.discount) > 0 ? ` • Disc ${Number(item.discount)}%` : ''}
+                            {item.taxName ? ` • ${item.taxName}` : ''}
                           </Text>
+                        </View>
+                        {nothingLeft ? (
+                          <View style={styles.badgeDone}>
+                            <Text style={styles.badgeDoneText}>✓ Invoiced</Text>
+                          </View>
+                        ) : (
                           <Text style={styles.partialLineTotalValue}>
-                            {currency}{' '}
-                            {lineTotal.toLocaleString('en-IN', {
-                              minimumFractionDigits: 2,
-                              maximumFractionDigits: 2,
-                            })}
+                            {currency} {fmtMoney(lineTotal)}
+                          </Text>
+                        )}
+                      </View>
+
+                      <View style={styles.partialStatsRow}>
+                        <View style={styles.partialStatCol}>
+                          <Text style={styles.partialStatLabel}>Ordered</Text>
+                          <Text style={styles.partialStatValue}>{item.orderedQuantity}</Text>
+                        </View>
+                        <View style={styles.partialStatDivider} />
+                        <View style={styles.partialStatCol}>
+                          <Text style={styles.partialStatLabel}>Invoiced</Text>
+                          <Text style={styles.partialStatValue}>{item.invoicedQuantity}</Text>
+                        </View>
+                        <View style={styles.partialStatDivider} />
+                        <View style={styles.partialStatCol}>
+                          <Text style={styles.partialStatLabel}>To Invoice</Text>
+                          <Text style={[styles.partialStatValue, { color: nothingLeft ? '#059669' : '#B45309' }]}>
+                            {item.qtyToInvoice}
                           </Text>
                         </View>
                       </View>
-                    </View>
-                  )}
-                </View>
-              );
-            }}
-            ListFooterComponent={
-              <View style={styles.partialFooterSummary}>
-                <View style={styles.summaryRow}>
-                  <Text style={styles.summaryLabel}>Total Items to Bill:</Text>
-                  <Text style={styles.summaryVal}>
-                    {partialInvoiceTotals.totalQty} Units
-                  </Text>
-                </View>
-                <View style={styles.summaryRow}>
-                  <Text style={styles.summaryLabel}>Untaxed Amount:</Text>
-                  <Text style={styles.summaryVal}>
-                    {currency}{' '}
-                    {partialInvoiceTotals.untaxed.toLocaleString('en-IN', {
-                      minimumFractionDigits: 2,
-                      maximumFractionDigits: 2,
-                    })}
-                  </Text>
-                </View>
-                <View style={styles.summaryRow}>
-                  <Text style={styles.summaryLabel}>Estimated Taxes:</Text>
-                  <Text style={styles.summaryVal}>
-                    {currency}{' '}
-                    {partialInvoiceTotals.tax.toLocaleString('en-IN', {
-                      minimumFractionDigits: 2,
-                      maximumFractionDigits: 2,
-                    })}
-                  </Text>
-                </View>
-                <View style={[styles.summaryRow, styles.summaryRowTotal]}>
-                  <Text style={styles.summaryTotalLabel}>Cart Bill Total:</Text>
-                  <Text style={styles.summaryTotalVal}>
-                    {currency}{' '}
-                    {partialInvoiceTotals.total.toLocaleString('en-IN', {
-                      minimumFractionDigits: 2,
-                      maximumFractionDigits: 2,
-                    })}
-                  </Text>
-                </View>
 
-                <View style={{ marginTop: spacing.md, gap: spacing.sm }}>
-                  <Button
-                    title={
-                      creatingInvoice
-                        ? 'Generating Bill...'
-                        : `🧾 Generate Customer Bill from Cart (${currency} ${partialInvoiceTotals.total.toLocaleString(
-                            'en-IN',
-                            {
-                              minimumFractionDigits: 2,
-                              maximumFractionDigits: 2,
-                            },
-                          )})`
-                    }
-                    variant="primary"
-                    loading={creatingInvoice}
-                    disabled={
-                      partialInvoiceTotals.totalQty <= 0 || creatingInvoice
-                    }
-                    onPress={handleConfirmCreatePartialInvoice}
+                      {item.onHandQuantity !== undefined && !nothingLeft && (
+                        <View style={styles.wizardStockRow}>
+                          <View
+                            style={[
+                              styles.wizardStockBadge,
+                              Number(item.onHandQuantity) <
+                              (billMode === 'full'
+                                ? item.qtyToInvoice
+                                : Number(item.invoicingQty || 0))
+                                ? styles.wizardStockBadgeShort
+                                : styles.wizardStockBadgeOk,
+                            ]}>
+                            <Text
+                              style={[
+                                styles.wizardStockBadgeText,
+                                Number(item.onHandQuantity) <
+                                (billMode === 'full'
+                                  ? item.qtyToInvoice
+                                  : Number(item.invoicingQty || 0))
+                                  ? styles.wizardStockBadgeShortText
+                                  : styles.wizardStockBadgeOkText,
+                              ]}>
+                              {Number(item.onHandQuantity) <
+                              (billMode === 'full'
+                                ? item.qtyToInvoice
+                                : Number(item.invoicingQty || 0))
+                                ? `⚠️ Stock: ${item.onHandQuantity} available (Insufficient)`
+                                : `✓ Stock: ${item.onHandQuantity} available`}
+                            </Text>
+                          </View>
+                        </View>
+                      )}
+
+                      {billMode === 'partial' && selected && (
+                        <View style={styles.partialInputSection}>
+                          <View style={styles.wizardQtyHeader}>
+                            <Text style={styles.partialInputLabel}>Quantity to invoice now</Text>
+                            <TouchableOpacity
+                              style={styles.cartMaxBtn}
+                              onPress={() => setWizardQty(item.id, String(item.qtyToInvoice))}>
+                              <Text style={styles.cartMaxBtnText}>Max ({item.qtyToInvoice})</Text>
+                            </TouchableOpacity>
+                          </View>
+                          <View style={styles.partialQtyRow}>
+                            <TouchableOpacity
+                              style={styles.qtyStepBtn}
+                              onPress={() => stepWizardQty(item.id, -1)}>
+                              <Text style={styles.qtyStepBtnText}>-</Text>
+                            </TouchableOpacity>
+                            <TextInput
+                              style={styles.partialQtyInput}
+                              keyboardType="numeric"
+                              value={item.invoicingQty}
+                              onChangeText={txt => setWizardQty(item.id, txt)}
+                              selectTextOnFocus
+                            />
+                            <TouchableOpacity
+                              style={styles.qtyStepBtn}
+                              onPress={() => stepWizardQty(item.id, 1)}>
+                              <Text style={styles.qtyStepBtnText}>+</Text>
+                            </TouchableOpacity>
+                          </View>
+                          {Number(item.invoicingQty) > item.qtyToInvoice && (
+                            <Text style={styles.wizardError}>
+                              Only {item.qtyToInvoice} left to invoice
+                            </Text>
+                          )}
+                        </View>
+                      )}
+                    </View>
+                  );
+                })}
+
+                {downPaymentBalance > 0.005 && (
+                  <TouchableOpacity
+                    style={styles.checkboxRow}
+                    activeOpacity={0.8}
+                    onPress={() => setDeductDownPayments(v => !v)}>
+                    <View
+                      style={[
+                        styles.partialCheckbox,
+                        deductDownPayments && styles.partialCheckboxActive,
+                      ]}>
+                      <Text style={styles.partialCheckboxTick}>
+                        {deductDownPayments ? '✓' : ''}
+                      </Text>
+                    </View>
+                    <Text style={styles.checkboxLabel}>
+                      Deduct down payments ({currency} {fmtMoney(downPaymentBalance)} available)
+                    </Text>
+                  </TouchableOpacity>
+                )}
+              </>
+            )}
+
+            {/* 2b. Down payment amount */}
+            {invoiceMethod !== 'delivered' && (
+              <View style={styles.dpBox}>
+                <Text style={styles.partialInputLabel}>
+                  {invoiceMethod === 'percentage'
+                    ? 'Down payment (% of order total)'
+                    : `Down payment amount (${currency}, tax included)`}
+                </Text>
+                <View style={styles.dpInputRow}>
+                  <TextInput
+                    style={styles.dpInput}
+                    keyboardType="numeric"
+                    placeholder={invoiceMethod === 'percentage' ? 'e.g. 30' : 'e.g. 50000'}
+                    placeholderTextColor={colors.textMuted}
+                    value={downPaymentAmount}
+                    onChangeText={t => setDownPaymentAmount(t.replace(/[^0-9.]/g, ''))}
                   />
-                  <Button
-                    title="Cancel"
-                    variant="outline"
-                    onPress={() => setPartialInvoiceModalVisible(false)}
-                  />
+                  <Text style={styles.dpSuffix}>
+                    {invoiceMethod === 'percentage' ? '%' : currency}
+                  </Text>
                 </View>
+                {invoiceMethod === 'percentage' && (
+                  <View style={styles.dpChipsRow}>
+                    {[10, 25, 30, 50].map(p => (
+                      <TouchableOpacity
+                        key={p}
+                        style={styles.dpChip}
+                        onPress={() => setDownPaymentAmount(String(p))}>
+                        <Text style={styles.dpChipText}>{p}%</Text>
+                      </TouchableOpacity>
+                    ))}
+                  </View>
+                )}
+                <Text style={styles.methodDesc}>
+                  Order total {currency} {fmtMoney(orderTotal)} • Left to invoice {currency}{' '}
+                  {fmtMoney(amountLeftToInvoice)}. Tax is split the same way as on the order lines.
+                </Text>
               </View>
-            }
-          />
+            )}
+
+            {/* 3. Summary */}
+            <View style={styles.partialFooterSummary}>
+              <View style={styles.summaryHeader}>
+                <Text style={styles.summaryHeaderTitle}>Invoice Summary</Text>
+                {wizardPreview.qty > 0 && (
+                  <View style={styles.summaryItemBadge}>
+                    <Text style={styles.summaryItemBadgeText}>
+                      {wizardPreview.qty} {wizardPreview.qty === 1 ? 'item' : 'items'}
+                    </Text>
+                  </View>
+                )}
+              </View>
+
+              <View style={styles.summaryDetails}>
+                {wizardPreview.untaxed !== null && (
+                  <>
+                    <View style={styles.summaryRow}>
+                      <Text style={styles.summaryLabel}>Untaxed Amount</Text>
+                      <Text style={styles.summaryVal}>{currency} {fmtMoney(wizardPreview.untaxed)}</Text>
+                    </View>
+                    <View style={styles.summaryRow}>
+                      <Text style={styles.summaryLabel}>Taxes (GST)</Text>
+                      <Text style={styles.summaryVal}>{currency} {fmtMoney(wizardPreview.tax)}</Text>
+                    </View>
+                  </>
+                )}
+                {wizardPreview.deduction > 0 && (
+                  <View style={styles.summaryRow}>
+                    <Text style={styles.summaryLabel}>Down payment deduction</Text>
+                    <Text style={styles.summaryDeductionVal}>− {currency} {fmtMoney(wizardPreview.deduction)}</Text>
+                  </View>
+                )}
+              </View>
+
+              <View style={styles.summaryTotalBox}>
+                <View>
+                  <Text style={styles.summaryTotalLabel}>Invoice Total</Text>
+                  <Text style={styles.summaryTotalSub}>Tax included</Text>
+                </View>
+                <Text style={styles.summaryTotalVal}>{currency} {fmtMoney(wizardPreview.total)}</Text>
+              </View>
+
+              <View style={styles.summaryNoticeBox}>
+                <Text style={styles.summaryNoticeIcon}>ℹ️</Text>
+                <Text style={styles.summaryNoticeText}>
+                  The invoice is created as a draft. Validate it afterwards to post it to the ledger.
+                </Text>
+              </View>
+
+              <View style={styles.summaryActionsWrap}>
+                <Button
+                  title="Create Draft Invoice"
+                  variant="primary"
+                  loading={creatingInvoice && creatingAction === 'draft'}
+                  disabled={creatingInvoice}
+                  onPress={() => submitInvoice(false)}
+                />
+                <Button
+                  title="Create and View Invoice"
+                  variant="outline"
+                  loading={creatingInvoice && creatingAction === 'view'}
+                  disabled={creatingInvoice}
+                  onPress={() => submitInvoice(true)}
+                />
+                <Button
+                  title="Cancel"
+                  variant="ghost"
+                  disabled={creatingInvoice}
+                  textStyle={styles.summaryCancelText}
+                  onPress={() => setInvoiceWizardVisible(false)}
+                />
+              </View>
+            </View>
+          </ScrollView>
         </SafeAreaView>
       </Modal>
 
@@ -2467,6 +2634,17 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     color: colors.text,
   },
+  qtyInput: {
+    flex: 1,
+    minWidth: 28,
+    height: '100%',
+    paddingVertical: 0,
+    paddingHorizontal: 2,
+    textAlign: 'center',
+    fontSize: 12,
+    fontWeight: '700',
+    color: colors.text,
+  },
   priceControl: {
     flex: 1.2,
   },
@@ -2743,6 +2921,160 @@ const styles = StyleSheet.create({
     borderColor: colors.primary,
     backgroundColor: '#FAFCFF',
   },
+
+  // --- Invoicing (Odoo style) -------------------------------------------
+  docTypeChip: {
+    alignSelf: 'flex-start',
+    marginTop: 2,
+    marginBottom: 2,
+    paddingHorizontal: 6,
+    paddingVertical: 1,
+    borderRadius: radius.pill,
+    overflow: 'hidden',
+    fontSize: 10,
+    fontWeight: '700',
+    color: colors.primary,
+    backgroundColor: colors.primaryLight,
+  },
+  docTypeChipCredit: { color: colors.danger, backgroundColor: colors.dangerSoft },
+  docTypeChipDown: { color: colors.amberText, backgroundColor: colors.amberSoft },
+  invoiceStatusRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginTop: spacing.sm,
+  },
+  invoiceStatusLabel: { ...typography.captionBold, color: colors.textMuted },
+  invoiceStatusPill: {
+    paddingHorizontal: 10,
+    paddingVertical: 3,
+    borderRadius: radius.pill,
+  },
+  invoiceStatusText: { fontSize: 12, fontWeight: '700' },
+  smartButtonRow: { flexDirection: 'row', gap: spacing.sm, marginTop: spacing.sm },
+  smartButton: {
+    flex: 1,
+    borderWidth: 1,
+    borderColor: colors.border,
+    borderRadius: radius.xs,
+    paddingVertical: 8,
+    paddingHorizontal: spacing.sm,
+    backgroundColor: colors.surfaceSubtle,
+  },
+  smartButtonCount: { ...typography.bodyBold, color: colors.text },
+  smartButtonLabel: { ...typography.caption, color: colors.textMuted },
+  downPaymentNote: {
+    ...typography.caption,
+    color: colors.amberText,
+    backgroundColor: colors.amberSoft,
+    borderRadius: radius.xs,
+    padding: spacing.xs,
+    marginTop: spacing.sm,
+  },
+  roLineAmount: { ...typography.bodyBold, color: colors.text, marginLeft: spacing.sm },
+  roLineMeta: { ...typography.caption, color: colors.textMuted, marginTop: 4 },
+  qtyStatsRow: {
+    flexDirection: 'row',
+    marginTop: spacing.sm,
+    borderTopWidth: 1,
+    borderTopColor: colors.border,
+    paddingTop: spacing.xs,
+  },
+  qtyStat: { flex: 1, alignItems: 'center' },
+  qtyStatLabel: { fontSize: 10, fontWeight: '600', color: colors.textMuted },
+  qtyStatValue: { ...typography.bodyBold, color: colors.text },
+  wizardScroll: { padding: spacing.md, paddingBottom: spacing.xl * 2 },
+  wizardSectionTitle: {
+    ...typography.tiny,
+    color: colors.textMuted,
+    marginBottom: spacing.sm,
+  },
+  methodOption: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: spacing.sm,
+    borderWidth: 1,
+    borderColor: colors.border,
+    borderRadius: radius.sm,
+    padding: spacing.sm,
+    marginBottom: spacing.sm,
+    backgroundColor: colors.surface,
+  },
+  methodOptionActive: { borderColor: colors.primary, backgroundColor: colors.primaryLight },
+  radioOuter: {
+    width: 18,
+    height: 18,
+    borderRadius: 9,
+    borderWidth: 2,
+    borderColor: colors.border,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginTop: 2,
+  },
+  radioOuterActive: { borderColor: colors.primary },
+  radioInner: { width: 8, height: 8, borderRadius: 4, backgroundColor: colors.primary },
+  methodLabel: { ...typography.bodyBold, color: colors.text },
+  methodDesc: { ...typography.caption, color: colors.textMuted, marginTop: 2 },
+  billModeRow: { flexDirection: 'row', gap: spacing.sm, marginVertical: spacing.sm },
+  billModeBtn: {
+    flex: 1,
+    borderWidth: 1,
+    borderColor: colors.border,
+    borderRadius: radius.sm,
+    paddingVertical: 10,
+    alignItems: 'center',
+    backgroundColor: colors.surface,
+  },
+  billModeBtnActive: { backgroundColor: colors.primary, borderColor: colors.primary },
+  billModeText: { ...typography.bodyBold, color: colors.text },
+  billModeSub: { ...typography.caption, color: colors.textMuted },
+  billModeTextActive: { color: colors.textInverted },
+  wizardQtyHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 4,
+  },
+  wizardError: { ...typography.caption, color: colors.danger, marginTop: 4 },
+  checkboxRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+    marginTop: spacing.sm,
+    padding: spacing.sm,
+    borderRadius: radius.sm,
+    backgroundColor: colors.amberSoft,
+  },
+  checkboxLabel: { ...typography.caption, color: colors.amberText, flex: 1 },
+  dpBox: {
+    marginTop: spacing.sm,
+    padding: spacing.md,
+    borderRadius: radius.sm,
+    borderWidth: 1,
+    borderColor: colors.border,
+    backgroundColor: colors.surface,
+  },
+  dpInputRow: { flexDirection: 'row', alignItems: 'center', marginTop: spacing.xs },
+  dpInput: {
+    flex: 1,
+    borderWidth: 1,
+    borderColor: colors.border,
+    borderRadius: radius.xs,
+    paddingHorizontal: spacing.sm,
+    paddingVertical: 10,
+    fontSize: 18,
+    fontWeight: '700',
+    color: colors.text,
+  },
+  dpSuffix: { ...typography.h3, color: colors.textMuted, marginLeft: spacing.sm },
+  dpChipsRow: { flexDirection: 'row', gap: spacing.sm, marginVertical: spacing.sm },
+  dpChip: {
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: radius.pill,
+    backgroundColor: colors.primaryLight,
+  },
+  dpChipText: { ...typography.captionBold, color: colors.primary },
   partialCardDisabled: {
     opacity: 0.6,
     backgroundColor: '#F8FAFC',
@@ -2838,6 +3170,34 @@ const styles = StyleSheet.create({
     height: 18,
     backgroundColor: '#E2E8F0',
   },
+  wizardStockRow: {
+    marginTop: 6,
+    flexDirection: 'row',
+  },
+  wizardStockBadge: {
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: radius.xs,
+    borderWidth: 1,
+  },
+  wizardStockBadgeOk: {
+    backgroundColor: '#F0FDF4',
+    borderColor: '#BBF7D0',
+  },
+  wizardStockBadgeShort: {
+    backgroundColor: '#FEF2F2',
+    borderColor: '#FECACA',
+  },
+  wizardStockBadgeText: {
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  wizardStockBadgeOkText: {
+    color: '#15803D',
+  },
+  wizardStockBadgeShortText: {
+    color: '#B91C1C',
+  },
   partialInputSection: {
     marginTop: spacing.sm,
     paddingTop: spacing.sm,
@@ -2901,7 +3261,122 @@ const styles = StyleSheet.create({
     padding: spacing.md,
     borderWidth: 1,
     borderColor: colors.border,
-    paddingBottom: spacing.xl * 2,
+    ...shadows.sm,
+  },
+  summaryHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingBottom: spacing.sm,
+    borderBottomWidth: 1,
+    borderBottomColor: colors.border,
+    marginBottom: spacing.sm,
+  },
+  summaryHeaderTitle: {
+    fontSize: 11,
+    fontWeight: '700',
+    letterSpacing: 0.5,
+    color: colors.textMuted,
+    textTransform: 'uppercase',
+  },
+  summaryItemBadge: {
+    backgroundColor: colors.surfaceSubtle,
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: radius.pill,
+    borderWidth: 1,
+    borderColor: colors.border,
+  },
+  summaryItemBadgeText: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: colors.textMuted,
+  },
+  summaryDetails: {
+    gap: 6,
+    marginBottom: spacing.xs,
+  },
+  summaryRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingVertical: 3,
+  },
+  summaryLabel: {
+    fontSize: 13,
+    color: colors.textMuted,
+  },
+  summaryVal: {
+    fontSize: 13,
+    fontWeight: '600',
+    color: colors.text,
+  },
+  summaryDeductionVal: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: '#059669',
+  },
+  summaryRowTotal: {
+    borderTopWidth: 1,
+    borderTopColor: colors.border,
+    paddingTop: 8,
+    marginTop: 4,
+  },
+  summaryTotalBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    backgroundColor: colors.primaryLight,
+    paddingHorizontal: spacing.md,
+    paddingVertical: 12,
+    borderRadius: radius.sm,
+    borderWidth: 1,
+    borderColor: '#D4DCFB',
+    marginTop: spacing.xs,
+  },
+  summaryTotalLabel: {
+    fontSize: 14,
+    fontWeight: '700',
+    color: colors.text,
+  },
+  summaryTotalSub: {
+    fontSize: 11,
+    color: colors.textMuted,
+    marginTop: 1,
+  },
+  summaryTotalVal: {
+    fontSize: 18,
+    fontWeight: '800',
+    color: colors.primary,
+  },
+  summaryNoticeBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: colors.surfaceSubtle,
+    paddingHorizontal: spacing.sm,
+    paddingVertical: 9,
+    borderRadius: radius.xs,
+    marginTop: spacing.sm,
+    borderWidth: 1,
+    borderColor: colors.border,
+  },
+  summaryNoticeIcon: {
+    fontSize: 13,
+  },
+  summaryNoticeText: {
+    flex: 1,
+    fontSize: 11,
+    color: colors.textMuted,
+    lineHeight: 15,
+  },
+  summaryActionsWrap: {
+    marginTop: spacing.md,
+    gap: spacing.sm,
+  },
+  summaryCancelText: {
+    color: colors.textMuted,
+    fontWeight: '600',
   },
   cartMaxBtn: {
     backgroundColor: '#EFF6FF',

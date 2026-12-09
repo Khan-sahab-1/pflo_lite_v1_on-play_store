@@ -159,6 +159,22 @@ export default function InventoryAdjustmentDetailScreen({ route, navigation }) {
       setBusy(true);
       setError(null);
       try {
+        // Save values that were typed but not saved yet (input still focused)
+        // so the server validates exactly what is on screen.
+        for (const l of lines) {
+          const raw = draftAdjustments[l.id];
+          const hasAdj = raw !== '' && raw !== undefined && raw !== '-';
+          const adjChanged =
+            hasAdj && Number(raw) !== Number(l.adjustmentQuantity ?? 0);
+          const draftReason = (draftReasons[l.id] || '').trim();
+          const reasonChanged = draftReason !== (l.reason || '').trim();
+          if (adjChanged || reasonChanged) {
+            await inventoryAdjustmentsApi.updateLine(id, l.id, {
+              ...(adjChanged ? { adjustmentQuantity: Number(raw) } : {}),
+              ...(reasonChanged ? { reason: draftReason } : {}),
+            });
+          }
+        }
         await inventoryAdjustmentsApi.validate(id);
         await load();
         Alert.alert(

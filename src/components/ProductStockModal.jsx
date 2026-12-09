@@ -11,7 +11,10 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { productsStockApi } from '../api/stock';
 import { getErrorMessage } from '../api/client';
+import { uomLabel } from '../utils/textFormat';
 import { colors, radius, spacing, shadows, typography } from '../theme/theme';
+import StateBadge from './StateBadge';
+import { navigate } from '../navigation/navigationRef';
 
 export default function ProductStockModal({
   visible,
@@ -22,11 +25,14 @@ export default function ProductStockModal({
   const [loading, setLoading] = useState(false);
   const [data, setData] = useState(null);
   const [error, setError] = useState(null);
+  // Odoo Forecasted "Reserved" list: shown when the Reserved card is tapped.
+  const [showReserved, setShowReserved] = useState(false);
 
   useEffect(() => {
     if (!visible || !productId) {
       setData(null);
       setError(null);
+      setShowReserved(false);
       return;
     }
 
@@ -55,13 +61,47 @@ export default function ProductStockModal({
     };
   }, [visible, productId]);
 
-  const prodInfo = data?.product || product || {};
+  // `product` may be a raw record where uom is an object ({id, name, ...}) or
+  // form values where uomId is {id, label}. Normalise to plain strings so
+  // nothing non-renderable ends up inside <Text>.
+  const rawProd = data?.product || product || {};
+  const toText = v =>
+    v == null
+      ? null
+      : typeof v === 'object'
+        ? v.name ?? v.label ?? null
+        : String(v);
+  const prodInfo = {
+    ...rawProd,
+    name: toText(rawProd.name),
+    sku: toText(rawProd.sku),
+    lotNumber: toText(rawProd.lotNumber),
+    uom: uomLabel(toText(rawProd.uom) || toText(rawProd.uomId), null),
+  };
   const totalOnHand = data?.totalOnHand ?? (product?.onHandQuantity ?? 0);
   const totalReserved = data?.totalReserved ?? 0;
   const totalAvailable = data?.totalAvailable ?? totalOnHand;
   const locations = data?.locations ?? [];
   const internalLocs = locations.filter(l => l.usage === 'internal');
   const otherLocs = locations.filter(l => l.usage !== 'internal' && l.quantity > 0);
+  const reservations = data?.reservations ?? [];
+  // Group the reserving transfers by the location they take stock from.
+  const reservationGroups = reservations.reduce((groups, r) => {
+    const key = r.locationId || r.locationName;
+    let group = groups.find(g => g.key === key);
+    if (!group) {
+      group = { key, name: r.locationName, warehouse: r.warehouseName, lines: [] };
+      groups.push(group);
+    }
+    group.lines.push(r);
+    return groups;
+  }, []);
+  const openTransfer = pickingId => {
+    if (!pickingId) return;
+    onClose?.();
+    // Let the sheet close first, then open the delivery (it has Unreserve / Check Availability).
+    setTimeout(() => navigate('PickingDetail', { id: pickingId }), 300);
+  };
 
   return (
     <Modal
@@ -118,13 +158,20 @@ export default function ProductStockModal({
               <Text style={styles.metricSub}>{prodInfo.uom || 'Units'}</Text>
             </View>
 
-            <View style={styles.metricCard}>
+            <TouchableOpacity
+              style={[styles.metricCard, showReserved && styles.metricCardActive]}
+              activeOpacity={0.7}
+              onPress={() => setShowReserved(v => !v)}
+              accessibilityRole="button"
+              accessibilityLabel="Show who reserved this product">
               <Text style={styles.metricLabel}>Reserved</Text>
               <Text style={[styles.metricVal, { color: colors.amber || '#D97706' }]}>
                 {totalReserved}
               </Text>
-              <Text style={styles.metricSub}>{prodInfo.uom || 'Units'}</Text>
-            </View>
+              <Text style={styles.metricSub}>
+                {showReserved ? 'Hide ▲' : 'Details ▼'}
+              </Text>
+            </TouchableOpacity>
 
             <View style={styles.metricCard}>
               <Text style={styles.metricLabel}>Free Available</Text>
@@ -139,6 +186,65 @@ export default function ProductStockModal({
           {error ? (
             <View style={styles.errorBox}>
               <Text style={styles.errorText}>{error}</Text>
+            </View>
+          ) : null}
+
+          {/* Reserved by (Odoo Forecasted report): which transfer reserved how much, where */}
+          {showReserved && !loading ? (
+            <View style={[styles.reservedPanel, shadows.sm]}>
+              <View style={styles.sectionHeader}>
+                <Text style={styles.sectionTitle}>Reserved by</Text>
+                <Text style={styles.sectionCount}>
+                  {reservations.length} {reservations.length === 1 ? 'transfer' : 'transfers'}
+                </Text>
+              </View>
+              {reservationGroups.length === 0 ? (
+                <Text style={styles.emptyDesc}>
+                  Nothing is reserved or waiting for this product.
+                </Text>
+              ) : (
+                reservationGroups.map(group => (
+                  <View key={group.key} style={styles.resGroup}>
+                    <Text style={styles.resLocation}>
+                      📍 {group.name}
+                      {group.warehouse ? `  ·  ${group.warehouse}` : ''}
+                    </Text>
+                    {group.lines.map(r => (
+                      <TouchableOpacity
+                        key={r.moveId}
+                        style={styles.resLine}
+                        activeOpacity={0.7}
+                        disabled={!r.pickingId}
+                        onPress={() => openTransfer(r.pickingId)}>
+                        <View style={styles.flex1}>
+                          <Text style={styles.resRef}>
+                            {[r.pickingName, r.origin].filter(Boolean).join('  ·  ') || 'Stock move'}
+                          </Text>
+                          {r.partnerName ? (
+                            <Text style={styles.resPartner}>{r.partnerName}</Text>
+                          ) : null}
+                          <View style={styles.resBadgeRow}>
+                            <StateBadge
+                              state={r.state}
+                              label={r.state === 'confirmed' ? 'Waiting' : undefined}
+                            />
+                            {r.missing > 0 ? (
+                              <Text style={styles.resMissing}>{r.missing} short</Text>
+                            ) : null}
+                          </View>
+                        </View>
+                        <View style={styles.resQtyWrap}>
+                          <Text style={styles.resQty}>{r.reserved}</Text>
+                          <Text style={styles.resQtyOf}>
+                            of {r.demand} {prodInfo.uom || 'Units'}
+                          </Text>
+                          {r.pickingId ? <Text style={styles.resOpen}>Open ›</Text> : null}
+                        </View>
+                      </TouchableOpacity>
+                    ))}
+                  </View>
+                ))
+              )}
             </View>
           ) : null}
 
@@ -335,6 +441,69 @@ const styles = StyleSheet.create({
     padding: spacing.sm + 2,
     alignItems: 'center',
     marginHorizontal: 3,
+  },
+  metricCardActive: {
+    borderColor: colors.amber || '#D97706',
+    borderWidth: 1.5,
+  },
+  reservedPanel: {
+    backgroundColor: colors.surface,
+    borderRadius: radius.md,
+    borderWidth: 1,
+    borderColor: colors.border,
+    padding: spacing.md,
+    marginBottom: spacing.md,
+  },
+  resGroup: {
+    marginTop: spacing.xs,
+  },
+  resLocation: {
+    ...typography.captionBold,
+    color: colors.textMuted,
+    marginBottom: spacing.xs,
+  },
+  resLine: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: spacing.sm,
+    borderTopWidth: 1,
+    borderTopColor: colors.border,
+  },
+  resRef: {
+    ...typography.bodyBold,
+    color: colors.text,
+  },
+  resPartner: {
+    ...typography.caption,
+    color: colors.textMuted,
+    marginTop: 2,
+  },
+  resBadgeRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginTop: spacing.xs,
+  },
+  resMissing: {
+    ...typography.captionBold,
+    color: colors.danger,
+    marginLeft: spacing.sm,
+  },
+  resQtyWrap: {
+    alignItems: 'flex-end',
+    marginLeft: spacing.sm,
+  },
+  resQty: {
+    ...typography.h3,
+    color: colors.amber || '#D97706',
+  },
+  resQtyOf: {
+    ...typography.caption,
+    color: colors.textMuted,
+  },
+  resOpen: {
+    ...typography.captionBold,
+    color: colors.primary,
+    marginTop: 2,
   },
   metricCardOnHand: {
     backgroundColor: '#F0FDF4',

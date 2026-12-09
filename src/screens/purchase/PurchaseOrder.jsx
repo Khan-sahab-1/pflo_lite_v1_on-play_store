@@ -249,7 +249,6 @@ export default function PurchaseOrder({ navigation }) {
         return (
           item.name?.toLowerCase().includes(query) ||
           item.vendor?.name?.toLowerCase().includes(query) ||
-          item.division?.name?.toLowerCase().includes(query) ||
           item.warehouse?.name?.toLowerCase().includes(query)
         );
       })
@@ -258,7 +257,7 @@ export default function PurchaseOrder({ navigation }) {
   const renderListItem = ({ item }) => {
     const typeMeta = ORDER_TYPE_LABELS[item.type] || ORDER_TYPE_LABELS.adhoc;
     const vendorName = item.vendor?.name || 'General Vendor';
-    const locationName = item.warehouse?.name || item.division?.name || 'Main Warehouse';
+    const locationName = item.warehouse?.name || 'Main Warehouse';
     const formattedTotal = Number(item.amountTotal || item.totalAmount || 0).toLocaleString('en-IN', {
       minimumFractionDigits: 2,
       maximumFractionDigits: 2,
@@ -300,6 +299,24 @@ export default function PurchaseOrder({ navigation }) {
             </Text>
           </View>
         </View>
+
+        {(item.state === 'approved' || item.state === 'billed') && item.vendorBill && (
+          <View style={styles.actionRow}>
+            <TouchableOpacity
+              style={styles.btnBill}
+              activeOpacity={0.8}
+              onPress={() =>
+                navigation.navigate(navigationScreen.VENDOR_BILL_DETAIL, {
+                  bill: item.vendorBill,
+                  billId: item.vendorBill.id,
+                })
+              }>
+              <Text style={styles.btnBillText}>
+                🧾 View Bill: {item.vendorBill.billNumber || 'Draft Bill'} ›
+              </Text>
+            </TouchableOpacity>
+          </View>
+        )}
       </TouchableOpacity>
     );
   };
@@ -307,7 +324,6 @@ export default function PurchaseOrder({ navigation }) {
   const renderOrderItem = ({ item }) => {
     const typeMeta = ORDER_TYPE_LABELS[item.type] || ORDER_TYPE_LABELS.adhoc;
     const vendorName = item.vendor?.name || 'General Vendor';
-    const divisionName = item.division?.name || 'Main Division';
     const warehouseName = item.warehouse?.name || 'Main Warehouse';
     const formattedTotal = Number(item.amountTotal || item.totalAmount || 0).toLocaleString('en-IN', {
       minimumFractionDigits: 2,
@@ -338,7 +354,7 @@ export default function PurchaseOrder({ navigation }) {
           <StateBadge state={item.state} />
         </View>
 
-        {/* Vendor & Division Info */}
+        {/* Vendor & Warehouse Info */}
         <View style={styles.cardBody}>
           <View style={styles.infoRow}>
             <Text style={styles.infoIcon}>🏢</Text>
@@ -348,8 +364,8 @@ export default function PurchaseOrder({ navigation }) {
           </View>
           <View style={styles.infoRow}>
             <Text style={styles.infoIcon}>🏷️</Text>
-            <Text style={styles.divisionText} numberOfLines={1}>
-              {divisionName} • {warehouseName}
+            <Text style={styles.warehouseText} numberOfLines={1}>
+              {warehouseName}
             </Text>
           </View>
         </View>
@@ -473,7 +489,7 @@ export default function PurchaseOrder({ navigation }) {
         <SearchBar
           value={search}
           onChangeText={setSearch}
-          placeholder="Search PO #, Vendor, or Division..."
+          placeholder="Search PO #, Vendor, or Warehouse..."
         />
       </View>
 
@@ -763,7 +779,7 @@ const styles = StyleSheet.create({
     color: colors.text,
     flex: 1,
   },
-  divisionText: {
+  warehouseText: {
     ...typography.caption,
     color: colors.textMuted,
     flex: 1,

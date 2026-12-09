@@ -13,11 +13,24 @@ import {
 import ScreenContainer from '../../components/ScreenContainer';
 import StateBadge from '../../components/StateBadge';
 import PickerModal from '../../components/PickerModal';
+import {
+  lineTaxLabel,
+  lineTaxPayload,
+  lineTaxState,
+  lineTaxesFromServer,
+  previewLineTax,
+  toggleLineTax,
+} from '../../utils/lineTaxes';
 import DateTimePickerModal from 'react-native-modal-datetime-picker';
+import { createCrudApi } from '../../api/crud';
 import { vendorBillsApi, accountingApi } from '../../api/purchase';
+import { productTaxesApi } from '../../api/products';
 import { navigationScreen } from '../../navigation/navigationScreen/navigationScreen';
 import { colors, radius, spacing, shadows, typography } from '../../theme/theme';
 import { formatDate } from '../../utils/dateUtils';
+import { getErrorMessage } from '../../api/client';
+import CancelReasonModal from '../../components/CancelReasonModal';
+import CreditNoteWizard from '../../components/CreditNoteWizard';
 
 function parseSafeDate(d) {
   if (!d) return new Date();
@@ -37,12 +50,15 @@ function formatWarehouseAddress(wh) {
   return parts.join(', ') || '';
 }
 
+const warehousesApi = createCrudApi('/warehouses');
+
 export default function VendorBillDetailScreen({ route, navigation }) {
   const initialBill = route?.params?.bill;
   const billId = route?.params?.billId || initialBill?.id;
+  const isCreateMode = Boolean(route?.params?.isNew) || (!billId && !initialBill);
 
   const [bill, setBill] = useState(initialBill || null);
-  const [loading, setLoading] = useState(!initialBill);
+  const [loading, setLoading] = useState(!initialBill && !isCreateMode);
   const [activeTab, setActiveTab] = useState('lines'); // 'lines' | 'other_info' | 'journal_items' | 'partner_ledger'
   const [actionLoading, setActionLoading] = useState(false);
 
@@ -60,11 +76,26 @@ export default function VendorBillDetailScreen({ route, navigation }) {
         notes: '',
         vendorId: null,
         vendorName: '',
-        divisionId: null,
-        divisionName: '',
+        journalId: null,
+        journalName: '',
         warehouseId: null,
         warehouseName: '',
-        lines: [],
+        lines: isCreateMode
+          ? [
+              {
+                id: 'temp-' + Date.now(),
+                productId: null,
+                product: null,
+                hsnCode: null,
+                description: '',
+                quantity: 1,
+                unitPrice: 0,
+                ...lineTaxState([]),
+                taxAmount: 0,
+                subtotal: 0,
+              },
+            ]
+          : [],
       };
     }
     const defaultDeliverTo = initialBill.deliverTo || formatWarehouseDeliverTo(initialBill.warehouse);
@@ -84,17 +115,19 @@ export default function VendorBillDetailScreen({ route, navigation }) {
       notes: initialBill.notes || '',
       vendorId: initialBill.vendorId || initialBill.vendor?.id,
       vendorName: initialBill.vendorName || initialBill.vendor?.name || '',
-      divisionId: initialBill.divisionId || initialBill.division?.id,
-      divisionName: initialBill.division?.name || (initialBill.division?.code ? `${initialBill.division.name} (${initialBill.division.code})` : ''),
+      journalId: initialBill.journalId || initialBill.journal?.id || null,
+      journalName: initialBill.journal?.name || '',
       warehouseId: initialBill.warehouseId || initialBill.warehouse?.id,
       warehouseName: initialBill.warehouse?.name || '',
       lines: (initialBill.lines || []).map((l, index) => ({
         id: l.id || 'line-' + index,
         productId: l.productId || l.product?.id,
+        product: l.product || null,
         description: l.description || l.product?.name || 'Product Item',
         quantity: Number(l.quantity || 1),
         unitPrice: Number(l.unitPrice || 0),
-        taxId: l.taxId,
+        ...lineTaxesFromServer(l),
+        hsnCode: l.hsnCode || null,
         taxAmount: Number(l.taxAmount || 0),
         subtotal: Number(l.subtotal || (Number(l.quantity || 1) * Number(l.unitPrice || 0))),
       })),
@@ -120,17 +153,19 @@ export default function VendorBillDetailScreen({ route, navigation }) {
       notes: b.notes || '',
       vendorId: b.vendorId || b.vendor?.id,
       vendorName: b.vendorName || b.vendor?.name || '',
-      divisionId: b.divisionId || b.division?.id,
-      divisionName: b.division?.name || (b.division?.code ? `${b.division.name} (${b.division.code})` : ''),
+      journalId: b.journalId || b.journal?.id || null,
+      journalName: b.journal?.name || '',
       warehouseId: b.warehouseId || b.warehouse?.id,
       warehouseName: b.warehouse?.name || '',
       lines: (b.lines || []).map((l, index) => ({
         id: l.id || 'line-' + index,
         productId: l.productId || l.product?.id,
+        product: l.product || null,
         description: l.description || l.product?.name || 'Product Item',
         quantity: Number(l.quantity || 1),
         unitPrice: Number(l.unitPrice || 0),
-        taxId: l.taxId,
+        ...lineTaxesFromServer(l),
+        hsnCode: l.hsnCode || null,
         taxAmount: Number(l.taxAmount || 0),
         subtotal: Number(l.subtotal || (Number(l.quantity || 1) * Number(l.unitPrice || 0))),
       })),
@@ -155,6 +190,19 @@ export default function VendorBillDetailScreen({ route, navigation }) {
   const [paymentReference, setPaymentReference] = useState('UTR-' + Date.now().toString().slice(-6));
   const [journals, setJournals] = useState([]);
   const [selectedJournal, setSelectedJournal] = useState(null);
+  // Bill journals (Purchase / Purchase Return) for the Journal field
+  const [billJournals, setBillJournals] = useState([]);
+
+  // Cancel Invoice Modal State (Odoo: Cancel Invoice wizard)
+  const [cancelModalOpen, setCancelModalOpen] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
+  const [debitModalOpen, setDebitModalOpen] = useState(false);
+  // Debit note fields (Odoo crm_extension): Type + Eway Bill No
+  const [dnForm, setDnForm] = useState({
+    debitNoteType: initialBill?.debitNoteType || null,
+    ewayBillNo: initialBill?.ewayBillNo || '',
+  });
+  const [resetting, setResetting] = useState(false);
 
   // Partner Ledger State
   const [partnerLedger, setPartnerLedger] = useState(null);
@@ -180,17 +228,67 @@ export default function VendorBillDetailScreen({ route, navigation }) {
     fetchBill();
   }, [fetchBill]);
 
-  // Load Journals for Payment Modal
+  useEffect(() => {
+    setDnForm({ debitNoteType: bill?.debitNoteType || null, ewayBillNo: bill?.ewayBillNo || '' });
+  }, [bill?.id, bill?.debitNoteType, bill?.ewayBillNo]);
+
+  // Load Journals (payment modal + default Purchase journal) and default Warehouse
   useEffect(() => {
     accountingApi
-      .getJournals({ limit: 20 })
+      .getJournals({ limit: 100 })
       .then(res => {
         const items = res?.items || res?.data || [];
-        const bankCash = items.filter(j => j.type === 'bank' || j.type === 'cash');
+        const purchase = items.filter(j => j.type === 'purchase' || j.type === 'purchase_return');
+        setBillJournals(purchase.length > 0 ? purchase : items);
+        const defaultBillJournal =
+          items.find(j => j.type === 'purchase' && j.code === 'BILL') ||
+          items.find(j => j.type === 'purchase') ||
+          purchase[0];
+        if (defaultBillJournal) {
+          setEditForm(prev =>
+            prev.journalId
+              ? prev
+              : {
+                  ...prev,
+                  journalId: defaultBillJournal.id,
+                  journalName: defaultBillJournal.code
+                    ? `${defaultBillJournal.name} (${defaultBillJournal.code})`
+                    : defaultBillJournal.name,
+                },
+          );
+        }
+        // Prefer Bank/Cash Payment journals; fall back to plain Bank/Cash ones.
+        const payment = items.filter(j => j.type === 'bank_payment' || j.type === 'cash_payment');
+        const bankCash = payment.length
+          ? payment
+          : items.filter(j => j.type === 'bank' || j.type === 'cash');
         setJournals(bankCash.length > 0 ? bankCash : items);
         if (bankCash.length > 0) {
           setSelectedJournal(bankCash[0]);
         }
+      })
+      .catch(() => {});
+
+    warehousesApi
+      .list({ limit: 20 })
+      .then(res => {
+        const items = res?.data || res?.items || (Array.isArray(res) ? res : []);
+        const defaultWh =
+          items.find(w => w.code === 'WH' || w.code === 'WH1') || items[0];
+        if (!defaultWh) return;
+        const deliverTo = formatWarehouseDeliverTo(defaultWh);
+        const deliveryAddress = formatWarehouseAddress(defaultWh);
+        setEditForm(prev =>
+          prev.warehouseId
+            ? prev
+            : {
+                ...prev,
+                warehouseId: defaultWh.id,
+                warehouseName: defaultWh.name,
+                deliverTo: prev.deliverTo || deliverTo,
+                deliveryAddress: prev.deliveryAddress || deliveryAddress,
+              },
+        );
       })
       .catch(() => {});
   }, []);
@@ -232,6 +330,8 @@ export default function VendorBillDetailScreen({ route, navigation }) {
       } else {
         target[key] = val;
       }
+      // Preview of the line tax (the server recomputes it on Save).
+      target.taxAmount = previewLineTax(target, Number(target.subtotal) || 0, parseFloat(target.quantity) || 0);
 
       nextLines[index] = target;
       return { ...prev, lines: nextLines };
@@ -246,10 +346,12 @@ export default function VendorBillDetailScreen({ route, navigation }) {
         {
           id: 'temp-' + Date.now(),
           productId: null,
-          description: 'New Product / Service Line',
+          product: null,
+          hsnCode: null,
+          description: '',
           quantity: 1,
           unitPrice: 0,
-          taxId: null,
+          ...lineTaxState([]),
           taxAmount: 0,
           subtotal: 0,
         },
@@ -277,14 +379,126 @@ export default function VendorBillDetailScreen({ route, navigation }) {
   };
 
   // Generic Picker Select
-  const handleSelectPicker = item => {
-    if (pickerModal.field === 'vendor') {
+  // PickerModal sends { value, label, record }.
+  const handleSelectPicker = picked => {
+    const rec = picked?.record || {};
+    const item = { ...rec, id: picked?.value ?? rec.id ?? null, name: rec.name || picked?.label || '' };
+    const field = pickerModal.field;
+    const lineIndex = pickerModal.lineIndex;
+    setPickerModal(p => ({ ...p, visible: false }));
+
+    if (!item.id && field !== 'lineProduct') {
+      return;
+    }
+
+    if (field === 'lineProduct') {
+      if (!item.id) {
+        setEditForm(prev => ({
+          ...prev,
+          lines: prev.lines.map((l, i) =>
+            i === lineIndex ? { ...l, productId: null, product: null, hsnCode: null } : l,
+          ),
+        }));
+        return;
+      }
+      const defaultPrice = Number(rec.costPrice ?? rec.standardPrice ?? rec.salesPrice ?? 0);
+      const fallbackTaxes = Array.isArray(rec.purchaseTaxes) ? rec.purchaseTaxes : [];
+      setEditForm(prev => ({
+        ...prev,
+        lines: prev.lines.map((l, i) => {
+          if (i !== lineIndex) return l;
+          const qty = parseFloat(l.quantity) || 1;
+          const sub = Number((qty * defaultPrice).toFixed(2));
+          const next = {
+            ...l,
+            productId: item.id,
+            product: rec,
+            hsnCode: rec.hsnCode || null,
+            description: item.name || l.description,
+            quantity: qty,
+            unitPrice: defaultPrice,
+            subtotal: sub,
+            ...lineTaxState(fallbackTaxes),
+          };
+          return {
+            ...next,
+            taxAmount: previewLineTax(next, sub, qty),
+          };
+        }),
+      }));
+      productTaxesApi
+        .get(item.id, editForm.billDate, editForm.vendorId)
+        .then(taxRes => {
+          if (!taxRes) return;
+          const resolvedTaxes = Array.isArray(taxRes.purchaseTaxes)
+            ? taxRes.purchaseTaxes
+            : fallbackTaxes;
+          setEditForm(prev => ({
+            ...prev,
+            lines: prev.lines.map((l, i) => {
+              if (i !== lineIndex || l.productId !== item.id) return l;
+              const qty = parseFloat(l.quantity) || 0;
+              const sub = Number(l.subtotal) || 0;
+              const next = {
+                ...l,
+                hsnCode: taxRes.hsnCode || l.hsnCode,
+                ...lineTaxState(resolvedTaxes),
+              };
+              return { ...next, taxAmount: previewLineTax(next, sub, qty) };
+            }),
+          }));
+        })
+        .catch(() => {});
+      return;
+    }
+
+    if (field === 'lineTax') {
+      // Several taxes per line (CGST + SGST): picking a tax adds it, picking it again removes it.
+      setEditForm(prev => ({
+        ...prev,
+        lines: prev.lines.map((l, i) => {
+          if (i !== lineIndex) return l;
+          const next = toggleLineTax(l, item);
+          return { ...next, taxAmount: previewLineTax(next, Number(next.subtotal) || 0, parseFloat(next.quantity) || 0) };
+        }),
+      }));
+    } else if (field === 'vendor') {
+      const linesSnapshot = editForm.lines || [];
       setEditForm(prev => ({
         ...prev,
         vendorId: item.id,
         vendorName: item.name,
       }));
-    } else if (pickerModal.field === 'warehouse') {
+      linesSnapshot.forEach((l, idx) => {
+        if (!l.productId) return;
+        productTaxesApi
+          .get(l.productId, editForm.billDate, item.id)
+          .then(taxRes => {
+            if (!taxRes || !Array.isArray(taxRes.purchaseTaxes)) return;
+            setEditForm(prev => {
+              if (prev.vendorId !== item.id) return prev;
+              return {
+                ...prev,
+                lines: prev.lines.map((line, i) => {
+                  if (i !== idx || line.productId !== l.productId) return line;
+                  const next = { ...line, ...lineTaxState(taxRes.purchaseTaxes) };
+                  return {
+                    ...next,
+                    taxAmount: previewLineTax(next, Number(next.subtotal) || 0, parseFloat(next.quantity) || 0),
+                  };
+                }),
+              };
+            });
+          })
+          .catch(() => {});
+      });
+    } else if (field === 'journal') {
+      setEditForm(prev => ({
+        ...prev,
+        journalId: item.id,
+        journalName: item.code ? `${item.name} (${item.code})` : item.name,
+      }));
+    } else if (field === 'warehouse') {
       const deliverTo = formatWarehouseDeliverTo(item);
       const deliveryAddress = formatWarehouseAddress(item);
       setEditForm(prev => ({
@@ -294,55 +508,81 @@ export default function VendorBillDetailScreen({ route, navigation }) {
         deliverTo: deliverTo || prev.deliverTo,
         deliveryAddress: deliveryAddress || prev.deliveryAddress,
       }));
-    } else if (pickerModal.field === 'division') {
-      setEditForm(prev => ({
-        ...prev,
-        divisionId: item.id,
-        divisionName: item.name || item.code || '',
-      }));
     }
-    setPickerModal(p => ({ ...p, visible: false }));
   };
 
-  // Save Edits (PATCH /vendor-bills/:id)
-  const handleSaveEdits = async () => {
+  const buildBillSavePayload = () => ({
+    vendorId: editForm.vendorId,
+    vendorName: editForm.vendorName,
+    journalId: editForm.journalId || undefined,
+    invoiceNumber: editForm.invoiceNumber?.trim() || undefined,
+    deliverTo: editForm.deliverTo?.trim() || undefined,
+    deliveryAddress: editForm.deliveryAddress?.trim() || undefined,
+    receiptDate: editForm.receiptDate ? new Date(editForm.receiptDate).toISOString() : undefined,
+    warehouseId: editForm.warehouseId || undefined,
+    invoiceDate: editForm.billDate ? new Date(editForm.billDate).toISOString() : undefined,
+    dueDate: editForm.dueDate ? new Date(editForm.dueDate).toISOString() : undefined,
+    sourceDocument: editForm.sourceDocument,
+    notes: editForm.notes,
+    // Debit note fields (ignored by the server on bills)
+    debitNoteType: dnForm.debitNoteType || undefined,
+    ewayBillNo: dnForm.ewayBillNo,
+    lines: editForm.lines.map(l => ({
+      productId: l.productId || undefined,
+      description: l.description,
+      quantity: Number(l.quantity || 1),
+      unitPrice: Number(l.unitPrice || 0),
+      ...lineTaxPayload(l),
+    })),
+  });
+
+  const validateBillDraft = () => {
+    const refundDoc =
+      bill?.moveType === 'in_refund' || String(bill?.billNumber || '').startsWith('DN/');
+    if (!refundDoc && !editForm.vendorId && !bill?.vendorId) {
+      Alert.alert('Validation Error', 'Please select a Vendor first.');
+      return false;
+    }
     if (!editForm.lines || editForm.lines.length === 0) {
       Alert.alert('Validation Error', 'A vendor bill must have at least one product line.');
-      return;
+      return false;
     }
+    if (editForm.lines.some(l => !(Number(l.quantity) > 0))) {
+      Alert.alert('Validation Error', 'Every line needs a quantity greater than 0.');
+      return false;
+    }
+    if (editForm.lines.some(l => !l.productId && !String(l.description || '').trim())) {
+      Alert.alert('Validation Error', 'Each line needs a Product or Description.');
+      return false;
+    }
+    return true;
+  };
+
+  // Save Draft (POST /vendor-bills when new, PATCH /vendor-bills/:id when existing)
+  const handleSaveEdits = async () => {
+    if (!validateBillDraft()) return;
 
     setActionLoading(true);
     try {
-      const payload = {
-        vendorId: editForm.vendorId,
-        vendorName: editForm.vendorName,
-        invoiceNumber: editForm.invoiceNumber?.trim() || undefined,
-        deliverTo: editForm.deliverTo?.trim() || undefined,
-        deliveryAddress: editForm.deliveryAddress?.trim() || undefined,
-        receiptDate: editForm.receiptDate ? new Date(editForm.receiptDate).toISOString() : undefined,
-        divisionId: editForm.divisionId || undefined,
-        warehouseId: editForm.warehouseId || undefined,
-        invoiceDate: editForm.billDate ? new Date(editForm.billDate).toISOString() : undefined,
-        dueDate: editForm.dueDate ? new Date(editForm.dueDate).toISOString() : undefined,
-        sourceDocument: editForm.sourceDocument,
-        notes: editForm.notes,
-        lines: editForm.lines.map(l => ({
-          productId: l.productId,
-          description: l.description,
-          quantity: Number(l.quantity || 1),
-          unitPrice: Number(l.unitPrice || 0),
-          taxId: l.taxId,
-          taxAmount: Number(l.taxAmount || 0),
-        })),
-      };
-
-      const updated = await vendorBillsApi.update(bill.id, payload);
-      setBill(updated);
-      populateFormFromBill(updated);
-      Alert.alert('Bill Saved', 'Vendor bill details and lines have been saved successfully.');
-      fetchBill();
+      if (!bill?.id) {
+        const created = await vendorBillsApi.create(buildBillSavePayload());
+        setBill(created);
+        populateFormFromBill(created);
+        setPaymentAmount(String(created.residualAmount ?? created.amountTotal ?? 0));
+        navigation.setParams({ billId: created.id, bill: created, isNew: false });
+        Alert.alert('Bill Created', 'Vendor bill has been saved as Draft.');
+      } else {
+        const updated = await vendorBillsApi.update(bill.id, buildBillSavePayload());
+        setBill(updated);
+        populateFormFromBill(updated);
+        Alert.alert('Bill Saved', 'Vendor bill details and lines have been saved successfully.');
+        fetchBill();
+      }
     } catch (err) {
-      Alert.alert('Save Failed', err?.response?.data?.message || 'Failed to update vendor bill');
+      Alert.alert(
+        'Save Failed',
+        err?.response?.data?.message || err?.message || 'Failed to save vendor bill',
+      );
     } finally {
       setActionLoading(false);
     }
@@ -350,10 +590,17 @@ export default function VendorBillDetailScreen({ route, navigation }) {
 
   // Action 1: Validate Bill (action_invoice_open)
   const handleValidateBill = async () => {
-    if (!bill?.id) return;
+    const refundDoc =
+      bill?.moveType === 'in_refund' || String(bill?.billNumber || '').startsWith('DN/');
+    if (refundDoc && !dnForm.debitNoteType) {
+      Alert.alert('Type required', 'Select the debit note Type (Product Wise / Value Wise) first.');
+      return;
+    }
+    if (!validateBillDraft()) return;
+
     Alert.alert(
       'Validate Vendor Bill',
-      `Validate ${bill.billNumber || 'Draft Bill'}? This will assign the official Bill Number and post a balanced Double-Entry Journal Entry (Dr Expense, Cr Accounts Payable) to the General Ledger.`,
+      `Validate ${bill?.billNumber || 'Vendor Bill'}? This will assign the official Bill Number, post a balanced Double-Entry Journal Entry to the General Ledger, and receive warehouse stock for goods lines.`,
       [
         { text: 'Cancel', style: 'cancel' },
         {
@@ -361,43 +608,28 @@ export default function VendorBillDetailScreen({ route, navigation }) {
           onPress: async () => {
             setActionLoading(true);
             try {
-              // Ensure any modifications in draft are saved first
-              if (bill.state === 'draft' && editForm.lines?.length > 0) {
-                const payload = {
-                  vendorId: editForm.vendorId,
-                  vendorName: editForm.vendorName,
-                  invoiceNumber: editForm.invoiceNumber?.trim() || undefined,
-                  deliverTo: editForm.deliverTo?.trim() || undefined,
-                  deliveryAddress: editForm.deliveryAddress?.trim() || undefined,
-                  receiptDate: editForm.receiptDate ? new Date(editForm.receiptDate).toISOString() : undefined,
-                  divisionId: editForm.divisionId || undefined,
-                  warehouseId: editForm.warehouseId || undefined,
-                  invoiceDate: editForm.billDate ? new Date(editForm.billDate).toISOString() : undefined,
-                  dueDate: editForm.dueDate ? new Date(editForm.dueDate).toISOString() : undefined,
-                  sourceDocument: editForm.sourceDocument,
-                  notes: editForm.notes,
-                  lines: editForm.lines.map(l => ({
-                    productId: l.productId,
-                    description: l.description,
-                    quantity: Number(l.quantity || 1),
-                    unitPrice: Number(l.unitPrice || 0),
-                    taxId: l.taxId,
-                    taxAmount: Number(l.taxAmount || 0),
-                  })),
-                };
-                await vendorBillsApi.update(bill.id, payload);
+              let targetId = bill?.id;
+              if (!targetId) {
+                const created = await vendorBillsApi.create(buildBillSavePayload());
+                targetId = created.id;
+              } else if (bill.state === 'draft' && editForm.lines?.length > 0) {
+                await vendorBillsApi.update(targetId, buildBillSavePayload());
               }
 
-              const res = await vendorBillsApi.validate(bill.id);
+              const res = await vendorBillsApi.validate(targetId);
               setBill(res);
               populateFormFromBill(res);
+              setPaymentAmount(String(res.residualAmount ?? res.amountTotal ?? 0));
+              navigation.setParams({ billId: res.id, bill: res, isNew: false });
               Alert.alert(
                 'Bill Validated!',
-                `Bill ${res.billNumber || bill.billNumber || ''} has been validated!\n\nJournal Entry posted to General Ledger.\nVendor Payable balance has been updated.`
+                `Bill ${res.billNumber || ''} has been validated!` +
+                  `${res.invoiceNumber ? `\nInvoice Number: ${res.invoiceNumber}` : ''}` +
+                  `\n\nJournal Entry posted to General Ledger.\nVendor Payable balance has been updated.`
               );
-              fetchBill();
+              if (bill?.id) fetchBill();
             } catch (err) {
-              Alert.alert('Error', err?.response?.data?.message || 'Failed to validate bill');
+              Alert.alert('Error', err?.response?.data?.message || err?.message || 'Failed to validate bill');
             } finally {
               setActionLoading(false);
             }
@@ -443,7 +675,112 @@ export default function VendorBillDetailScreen({ route, navigation }) {
     }
   };
 
-  if (loading || !bill) {
+  // Action 3: Cancel Invoice (Odoo: action_invoice_cancel)
+  const handleConfirmCancel = async ({ reason, remarks }) => {
+    setCancelling(true);
+    try {
+      const res = await vendorBillsApi.cancel(bill.id, { reason, remarks });
+      setCancelModalOpen(false);
+      if (res) setBill(res);
+      Alert.alert(
+        'Bill Cancelled',
+        bill.state === 'draft'
+          ? `${bill.billNumber || 'Draft bill'} has been cancelled.`
+          : `${bill.billNumber} has been cancelled and its journal entry removed from the ledger.`,
+      );
+      fetchBill();
+      fetchPartnerLedger();
+    } catch (err) {
+      Alert.alert('Cannot Cancel', getErrorMessage(err));
+    } finally {
+      setCancelling(false);
+    }
+  };
+
+  // Action 5: Set to Draft (Odoo: action_invoice_draft) for a cancelled document
+  const handleResetToDraft = () => {
+    Alert.alert(
+      'Set to Draft',
+      `Move ${bill.billNumber || 'this document'} back to draft? You can edit it again, and it gets a new number when validated.`,
+      [
+        { text: 'Close', style: 'cancel' },
+        {
+          text: 'Set to Draft',
+          onPress: async () => {
+            setResetting(true);
+            try {
+              const updated = await vendorBillsApi.resetToDraft(bill.id);
+              if (updated) {
+                setBill(updated);
+                populateFormFromBill(updated);
+              }
+              Alert.alert('Draft', 'The document is back in draft. Edit it and validate again when ready.');
+            } catch (err) {
+              Alert.alert('Cannot Set to Draft', getErrorMessage(err));
+            } finally {
+              setResetting(false);
+            }
+          },
+        },
+      ],
+    );
+  };
+
+  // Action 4: Debit note created from the Odoo wizard -> open the draft debit note (like Odoo)
+  const handleDebitNoteCreated = debitNote => {
+    setDebitModalOpen(false);
+    fetchBill();
+    if (debitNote?.id) {
+      navigation.push(navigationScreen.VENDOR_BILL_DETAIL, { billId: debitNote.id });
+    }
+  };
+
+  // Action 6: Debit note Confirm (Product Wise) -> Dispatch (Purchase Return)
+  const handleConfirmDebitNote = () => {
+    if (!dnForm.debitNoteType) {
+      Alert.alert('Type required', 'Select the debit note Type (Product Wise / Value Wise) first.');
+      return;
+    }
+    Alert.alert(
+      'Confirm Debit Note',
+      'Save and confirm this debit note? A Dispatch (Purchase Return) is created to send the goods back to the vendor. After that, validate the debit note.',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Confirm',
+          onPress: async () => {
+            setActionLoading(true);
+            try {
+              await vendorBillsApi.update(bill.id, {
+                warehouseId: editForm.warehouseId || undefined,
+                invoiceDate: editForm.billDate ? new Date(editForm.billDate).toISOString() : undefined,
+                notes: editForm.notes,
+                debitNoteType: dnForm.debitNoteType,
+                ewayBillNo: dnForm.ewayBillNo,
+                lines: editForm.lines.map(l => ({
+                  productId: l.productId,
+                  description: l.description,
+                  quantity: Number(l.quantity || 1),
+                  unitPrice: Number(l.unitPrice || 0),
+                  ...lineTaxPayload(l),
+                })),
+              });
+              const updated = await vendorBillsApi.confirmDebitNote(bill.id);
+              setBill(updated);
+              populateFormFromBill(updated);
+              Alert.alert('Confirmed', 'Dispatch created. Validate the debit note to post it.');
+            } catch (err) {
+              Alert.alert('Cannot Confirm', getErrorMessage(err));
+            } finally {
+              setActionLoading(false);
+            }
+          },
+        },
+      ],
+    );
+  };
+
+  if (loading) {
     return (
       <ScreenContainer>
         <View style={styles.centerBox}>
@@ -454,32 +791,62 @@ export default function VendorBillDetailScreen({ route, navigation }) {
     );
   }
 
-  const billState = bill.state || 'draft';
+  if (!bill && !isCreateMode) {
+    return (
+      <ScreenContainer>
+        <View style={styles.centerBox}>
+          <Text style={typography.h3}>Vendor Bill Not Found</Text>
+          <TouchableOpacity
+            style={[styles.btnSave, { marginTop: spacing.md, paddingHorizontal: 20 }]}
+            onPress={() => navigation.goBack()}>
+            <Text style={styles.btnSaveText}>Go Back</Text>
+          </TouchableOpacity>
+        </View>
+      </ScreenContainer>
+    );
+  }
+
+  const billState = bill?.state || 'draft';
   const isReadOnly = billState !== 'draft';
-  const residualAmt = Number(bill.residualAmount ?? bill.amountTotal ?? 0);
-  const moveLines = bill.accountMove?.lines || [];
+  const residualAmt = Number(bill?.residualAmount ?? bill?.amountTotal ?? 0);
+  const moveLines = bill?.accountMove?.lines || [];
+  const isDebitNote =
+    Boolean(bill) &&
+    (bill.moveType === 'in_refund' || String(bill.billNumber || '').startsWith('DN/'));
+  const isDirectBill = !bill?.purchaseOrderId && !isDebitNote;
+  const currencyCode = bill?.currency || 'INR';
+  // Cancel Invoice only on validated (open/posted) documents, not on drafts or once paid; Add Debit Note on validated bills.
+  const canCancel = ['open', 'posted', 'confirm'].includes(billState);
+  // TEMP: "Add Debit Note" button hidden for this build — set SHOW_ADD_DEBIT_NOTE to true to re-enable.
+  const SHOW_ADD_DEBIT_NOTE = false;
+  const canDebit =
+    SHOW_ADD_DEBIT_NOTE && !isDebitNote && ['open', 'posted', 'paid'].includes(billState);
+  // Odoo shows "Reset to Draft" on cancelled bills (not on debit notes here).
+  const canResetDraft = billState === 'cancelled' && !isDebitNote;
 
   // Partner Payable Account (The ONLY account shown in Other Info)
   const payableLine = moveLines.find(
     ml => ml.account?.type === 'payable' || ml.account?.code === '211000' || Number(ml.credit) > 0,
   );
 
-  const partnerAccountName = bill.vendor?.accountPayable?.code
+  const partnerAccountName = bill?.vendor?.accountPayable?.code
     ? `${bill.vendor.accountPayable.code} · ${bill.vendor.accountPayable.name}`
     : payableLine?.account
     ? `${payableLine.account.code} · ${payableLine.account.name}`
     : '211000 · Accounts Payable (Sundry Creditors)';
 
   // Operation Type: Format as WarehouseCode: Receipts (e.g. WH1: Receipts)
-  const operationTypeDisplay = bill.warehouse?.code
+  const operationTypeDisplay = bill?.warehouse?.code
     ? `${bill.warehouse.code}: Receipts`
-    : bill.warehouse?.name
+    : bill?.warehouse?.name
     ? `${bill.warehouse.name}: Receipts`
+    : editForm.warehouseName
+    ? `${editForm.warehouseName}: Receipts`
     : 'WH: Receipts';
 
-  const journalName = bill.journal?.name
+  const journalName = bill?.journal?.name
     ? `${bill.journal.name} (${bill.journal.code || 'BILL'})`
-    : 'Vendor Bills (BILL)';
+    : editForm.journalName || 'Vendor Bills (BILL)';
 
   // Real-time calculated totals
   const editUntaxed = editForm.lines.reduce(
@@ -494,11 +861,25 @@ export default function VendorBillDetailScreen({ route, navigation }) {
 
   return (
     <ScreenContainer>
+      {/* Whole page scrolls (header + tabs + content); tab bar sticks to the top */}
+      <ScrollView
+        style={styles.pageScroll}
+        contentContainerStyle={styles.pageScrollContent}
+        stickyHeaderIndices={[1]}
+        keyboardShouldPersistTaps="handled"
+        nestedScrollEnabled
+        showsVerticalScrollIndicator={false}>
       {/* Top Header Card (Always Structured Odoo Form UI - No Stepper) */}
       <View style={[styles.headerCard, shadows.sm]}>
         <View style={styles.headerTopRow}>
           <View style={{ flex: 1, paddingRight: spacing.sm }}>
-            <Text style={styles.billNumber}>{bill.billNumber || 'Draft Bill'}</Text>
+            <Text style={styles.billNumber}>
+              {isDebitNote ? 'Debit Note ' : ''}
+              {bill?.billNumber || (isDirectBill ? 'Create Vendor Bill' : 'Draft Bill')}
+            </Text>
+            {bill?.invoiceNumber ? (
+              <Text style={styles.vendorPickerText}>🧾 Invoice No: {bill.invoiceNumber}</Text>
+            ) : null}
             <TouchableOpacity
               style={styles.vendorPickerTrigger}
               disabled={isReadOnly}
@@ -508,10 +889,12 @@ export default function VendorBillDetailScreen({ route, navigation }) {
                   title: 'Select Vendor',
                   relation: 'partners',
                   field: 'vendor',
+                  selectedValue: editForm.vendorId,
+                  hideClear: true,
                 })
               }>
               <Text style={styles.vendorPickerText}>
-                👤 {editForm.vendorName || bill.vendorName || bill.vendor?.name || 'Select Vendor (Tap to choose)'}
+                👤 {editForm.vendorName || bill?.vendorName || bill?.vendor?.name || 'Select Vendor (Tap to choose)'}
               </Text>
               {!isReadOnly && <Text style={styles.editPencil}>✏️</Text>}
             </TouchableOpacity>
@@ -531,31 +914,66 @@ export default function VendorBillDetailScreen({ route, navigation }) {
                 disabled={actionLoading}
                 onPress={handleSaveEdits}>
                 <Text style={styles.btnSaveText}>
-                  {actionLoading ? 'Saving...' : '💾 Save Changes'}
+                  {actionLoading ? 'Saving...' : bill?.id ? '💾 Save Changes' : '💾 Save Draft'}
                 </Text>
               </TouchableOpacity>
 
-              <TouchableOpacity
-                style={styles.btnValidate}
-                activeOpacity={0.8}
-                disabled={actionLoading}
-                onPress={handleValidateBill}>
-                <Text style={styles.btnValidateText}>
-                  {actionLoading ? 'Validating...' : '✓ Validate Bill'}
-                </Text>
-              </TouchableOpacity>
+              {isDebitNote && dnForm.debitNoteType !== 'value_wise' ? (
+                // Odoo: Product Wise debit note -> Confirm (Dispatch) before Validate
+                <TouchableOpacity
+                  style={styles.btnValidate}
+                  activeOpacity={0.8}
+                  disabled={actionLoading}
+                  onPress={handleConfirmDebitNote}>
+                  <Text style={styles.btnValidateText}>{actionLoading ? 'Please wait...' : '✓ Confirm'}</Text>
+                </TouchableOpacity>
+              ) : (
+                <TouchableOpacity
+                  style={styles.btnValidate}
+                  activeOpacity={0.8}
+                  disabled={actionLoading}
+                  onPress={handleValidateBill}>
+                  <Text style={styles.btnValidateText}>
+                    {actionLoading ? 'Validating...' : isDebitNote ? '✓ Validate' : '✓ Validate Bill'}
+                  </Text>
+                </TouchableOpacity>
+              )}
             </View>
           )}
 
-          {(billState === 'open' || billState === 'posted') && (
+          {/* Debit note in Confirm: Validate + Dispatch (Odoo smart button) */}
+          {billState === 'confirm' && (
             <View style={styles.validatedActionsRow}>
               <TouchableOpacity
                 style={styles.btnPayment}
                 activeOpacity={0.8}
                 disabled={actionLoading}
-                onPress={() => setPaymentModalOpen(true)}>
-                <Text style={styles.btnPaymentText}>💳 Register Payment</Text>
+                onPress={handleValidateBill}>
+                <Text style={styles.btnPaymentText}>{actionLoading ? 'Validating...' : '✓ Validate'}</Text>
               </TouchableOpacity>
+              {bill?.returnPickingId ? (
+                <TouchableOpacity
+                  style={styles.btnVoucher}
+                  activeOpacity={0.8}
+                  onPress={() => navigation.navigate('PickingDetail', { id: bill.returnPickingId })}>
+                  <Text style={styles.btnVoucherText}>🚚 Dispatch</Text>
+                </TouchableOpacity>
+              ) : null}
+            </View>
+          )}
+
+
+          {(billState === 'open' || billState === 'posted') && (
+            <View style={styles.validatedActionsRow}>
+              {!isDebitNote && (
+                <TouchableOpacity
+                  style={styles.btnPayment}
+                  activeOpacity={0.8}
+                  disabled={actionLoading}
+                  onPress={() => setPaymentModalOpen(true)}>
+                  <Text style={styles.btnPaymentText}>💳 Register Payment</Text>
+                </TouchableOpacity>
+              )}
 
               <TouchableOpacity
                 style={styles.btnVoucher}
@@ -563,12 +981,20 @@ export default function VendorBillDetailScreen({ route, navigation }) {
                 onPress={() =>
                   navigation.navigate(navigationScreen.VOUCHER, {
                     bill,
-                    move: bill.accountMove,
-                    moveId: bill.accountMoveId,
+                    move: bill?.accountMove,
+                    moveId: bill?.accountMoveId,
                   })
                 }>
                 <Text style={styles.btnVoucherText}>📑 Voucher</Text>
               </TouchableOpacity>
+              {isDebitNote && bill?.returnPickingId ? (
+                <TouchableOpacity
+                  style={styles.btnVoucher}
+                  activeOpacity={0.8}
+                  onPress={() => navigation.navigate('PickingDetail', { id: bill.returnPickingId })}>
+                  <Text style={styles.btnVoucherText}>🚚 Dispatch</Text>
+                </TouchableOpacity>
+              ) : null}
             </View>
           )}
 
@@ -576,7 +1002,7 @@ export default function VendorBillDetailScreen({ route, navigation }) {
             <View style={{ gap: spacing.xs }}>
               <View style={styles.paidBadgeBanner}>
                 <Text style={styles.paidBadgeBannerText}>
-                  ✓ Reconciled & Fully Paid (Residual: {bill.currency || 'INR'} 0.00)
+                  ✓ Reconciled & Fully Paid (Residual: {currencyCode} 0.00)
                 </Text>
               </View>
               <TouchableOpacity
@@ -585,53 +1011,224 @@ export default function VendorBillDetailScreen({ route, navigation }) {
                 onPress={() =>
                   navigation.navigate(navigationScreen.VOUCHER, {
                     bill,
-                    move: bill.accountMove,
-                    moveId: bill.accountMoveId,
+                    move: bill?.accountMove,
+                    moveId: bill?.accountMoveId,
                   })
                 }>
                 <Text style={styles.btnVoucherPaidText}>📑 View Voucher</Text>
               </TouchableOpacity>
             </View>
           )}
+
+          {/* Secondary actions: Cancel Invoice → Add Debit Note (Odoo order) */}
+          {(canCancel || canDebit) && (
+            <View style={styles.secondaryActionsRow}>
+              {canCancel && (
+                <TouchableOpacity
+                  style={[styles.btnOutline, styles.btnOutlineDanger]}
+                  activeOpacity={0.75}
+                  disabled={actionLoading || cancelling}
+                  onPress={() => setCancelModalOpen(true)}>
+                  <View style={[styles.btnOutlineIcon, styles.btnOutlineIconDanger]}>
+                    <Text style={styles.btnOutlineIconText}>✕</Text>
+                  </View>
+                  <Text style={styles.btnOutlineTextDanger}>
+                    {isDebitNote ? 'Cancel Debit Note' : 'Cancel Invoice'}
+                  </Text>
+                </TouchableOpacity>
+              )}
+              {canDebit && (
+                <TouchableOpacity
+                  style={[styles.btnOutline, styles.btnOutlineDebit]}
+                  activeOpacity={0.75}
+                  disabled={actionLoading}
+                  onPress={() => setDebitModalOpen(true)}>
+                  <View style={[styles.btnOutlineIcon, styles.btnOutlineIconDebit]}>
+                    <Text style={styles.btnOutlineIconText}>↩</Text>
+                  </View>
+                  <Text style={styles.btnOutlineTextDebit}>Add Debit Note</Text>
+                </TouchableOpacity>
+              )}
+            </View>
+          )}
+
+          {/* GST (set on Validate): supply type, place of supply, vendor GSTIN */}
+          {bill?.interState !== null && bill?.interState !== undefined ? (
+            <View style={styles.debitInfoBanner}>
+              <Text style={styles.debitInfoText}>
+                {/* 🧾 {bill.interState ? 'Inter-State (IGST)' : 'Intra-State (CGST + SGST)'} */}
+                {bill.placeOfSupply ? `  •  POS ${bill.placeOfSupply}` : ''}
+                {bill.vendorGstin ? `  •  GSTIN ${bill.vendorGstin}` : '  •  Unregistered vendor'}
+              </Text>
+            </View>
+          ) : null}
+
+          {isDebitNote && billState !== 'cancelled' && bill?.sourceDocument ? (
+            <View style={styles.debitInfoBanner}>
+              <Text style={styles.debitInfoText}>↩ Debit note against {bill.sourceDocument}</Text>
+            </View>
+          ) : null}
+
+          {billState === 'cancelled' && (
+            <View style={styles.cancelledBanner}>
+              <Text style={styles.cancelledBannerTitle}>✕ Cancelled</Text>
+              {bill?.cancelReason ? (
+                <Text style={styles.cancelledBannerText}>
+                  <Text style={styles.cancelledBannerLabel}>Reason: </Text>
+                  {bill.cancelReason}
+                </Text>
+              ) : null}
+              {bill?.cancelRemarks ? (
+                <Text style={styles.cancelledBannerText}>
+                  <Text style={styles.cancelledBannerLabel}>Remarks: </Text>
+                  {bill.cancelRemarks}
+                </Text>
+              ) : null}
+              {bill?.cancelledAt ? (
+                <Text style={styles.cancelledBannerMeta}>On {formatDate(bill.cancelledAt)}</Text>
+              ) : null}
+              {canResetDraft ? (
+                <TouchableOpacity
+                  style={styles.btnResetDraft}
+                  activeOpacity={0.8}
+                  disabled={resetting}
+                  onPress={handleResetToDraft}>
+                  <Text style={styles.btnResetDraftText}>
+                    {resetting ? 'Resetting...' : '↺ Set to Draft'}
+                  </Text>
+                </TouchableOpacity>
+              ) : null}
+            </View>
+          )}
         </View>
 
         {/* Header Details Fields (Always Structured Form Box) */}
         <View style={styles.editHeaderFields}>
-          {/* Row 1: Invoice Number * & Division */}
-          <View style={styles.editRow}>
-            {/* Invoice Number (Supplier Ref) */}
-            <View style={styles.editFieldCol}>
+          {/* Debit note fields (Odoo crm_extension debit note form) */}
+          {isDebitNote && (
+            <View style={styles.dnBox}>
+              <View style={styles.editRow}>
+                <View style={styles.editFieldCol}>
+                  <Text style={styles.editFieldLabel}>Against Bill</Text>
+                  <View style={[styles.editInput, styles.dnReadOnly]}>
+                    <Text style={styles.dnReadOnlyText}>{bill.sourceDocument || '—'}</Text>
+                  </View>
+                </View>
+                <View style={styles.editFieldCol}>
+                  <Text style={styles.editFieldLabel}>Reason</Text>
+                  <View style={[styles.editInput, styles.dnReadOnly]}>
+                    <Text style={styles.dnReadOnlyText} numberOfLines={2}>
+                      {bill.notes || '—'}
+                    </Text>
+                  </View>
+                </View>
+              </View>
+
               <Text style={styles.editFieldLabel}>
-                Invoice Number <Text style={{ color: colors.danger, fontWeight: '900' }}>*</Text>
+                Type <Text style={styles.dnRequired}>*</Text>
               </Text>
+              <View style={styles.dnTypeRow}>
+                {[
+                  { key: 'product_wise', label: 'Product Wise' },
+                  { key: 'value_wise', label: 'Value Wise' },
+                ].map(t => {
+                  const on = dnForm.debitNoteType === t.key;
+                  return (
+                    <TouchableOpacity
+                      key={t.key}
+                      disabled={isReadOnly}
+                      activeOpacity={0.8}
+                      style={[styles.dnTypeChip, on && styles.dnTypeChipOn, isReadOnly && !on && styles.dnTypeChipOff]}
+                      onPress={() => setDnForm(prev => ({ ...prev, debitNoteType: t.key }))}>
+                      <Text style={[styles.dnTypeText, on && styles.dnTypeTextOn]}>{t.label}</Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+              <Text style={styles.dnHint}>
+                {dnForm.debitNoteType === 'value_wise'
+                  ? 'Value Wise: amount only, no products and no goods sent back. Validate directly.'
+                  : dnForm.debitNoteType === 'product_wise'
+                  ? 'Product Wise: goods go back to the vendor. Confirm creates the Dispatch, then Validate.'
+                  : 'Select the Type before confirming / validating.'}
+              </Text>
+
+              <Text style={styles.editFieldLabel}>Eway Bill No</Text>
               <TextInput
                 style={styles.editInput}
                 editable={!isReadOnly}
-                value={editForm.invoiceNumber}
-                onChangeText={v => setEditForm(p => ({ ...p, invoiceNumber: v }))}
-                placeholder="e.g. INV/2026/0129"
+                value={dnForm.ewayBillNo}
+                onChangeText={v => setDnForm(prev => ({ ...prev, ewayBillNo: v }))}
+                placeholder="E-way bill no. for the returned goods"
                 placeholderTextColor={colors.textMuted}
               />
             </View>
+          )}
 
-            {/* Division */}
+          {/* Row 0: Vendor * & Journal */}
+          <View style={styles.editRow}>
             <View style={styles.editFieldCol}>
-              <Text style={styles.editFieldLabel}>Division</Text>
+              <Text style={styles.editFieldLabel}>
+                Vendor <Text style={{ color: colors.danger, fontWeight: '900' }}>*</Text>
+              </Text>
               <TouchableOpacity
                 style={styles.editDateField}
                 disabled={isReadOnly}
                 onPress={() =>
                   setPickerModal({
                     visible: true,
-                    title: 'Select Division',
-                    relation: 'divisions',
-                    field: 'division',
+                    title: 'Select Vendor',
+                    relation: 'partners',
+                    field: 'vendor',
                   })
                 }>
                 <Text style={styles.editDateFieldText} numberOfLines={1}>
-                  🏭 {editForm.divisionName || bill.division?.name || 'Select Division'}
+                  👤 {editForm.vendorName || bill?.vendorName || bill?.vendor?.name || 'Select Vendor'}
                 </Text>
               </TouchableOpacity>
+            </View>
+
+            <View style={styles.editFieldCol}>
+              <Text style={styles.editFieldLabel}>Journal</Text>
+              <TouchableOpacity
+                style={styles.editDateField}
+                disabled={isReadOnly}
+                onPress={() =>
+                  setPickerModal({
+                    visible: true,
+                    title: 'Select Journal',
+                    relation: null,
+                    field: 'journal',
+                    hideClear: true,
+                    options: billJournals.map(j => ({
+                      value: j.id,
+                      label: j.code ? `${j.name} (${j.code})` : j.name,
+                      record: j,
+                    })),
+                  })
+                }>
+                <Text style={styles.editDateFieldText} numberOfLines={1}>
+                  📒 {editForm.journalName || bill?.journal?.name || 'Vendor Bills (BILL)'}
+                </Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+
+          {/* Row 1: Invoice Number */}
+          <View style={styles.editRow}>
+            {/* Invoice Number (Supplier Ref) */}
+            <View style={styles.editFieldCol}>
+              <Text style={styles.editFieldLabel}>
+                Invoice Number
+              </Text>
+              <TextInput
+                style={styles.editInput}
+                editable={!isReadOnly}
+                value={editForm.invoiceNumber}
+                onChangeText={v => setEditForm(p => ({ ...p, invoiceNumber: v }))}
+                placeholder="Auto (Bill No.) if left empty"
+                placeholderTextColor={colors.textMuted}
+              />
             </View>
           </View>
 
@@ -681,7 +1278,7 @@ export default function VendorBillDetailScreen({ route, navigation }) {
                   })
                 }>
                 <Text style={styles.editDateFieldText} numberOfLines={1}>
-                  📦 {editForm.deliverTo || editForm.warehouseName || bill.warehouse?.name || 'Select Destination'}
+                  📦 {editForm.deliverTo || editForm.warehouseName || bill?.warehouse?.name || 'Select Destination'}
                 </Text>
               </TouchableOpacity>
             </View>
@@ -745,7 +1342,7 @@ export default function VendorBillDetailScreen({ route, navigation }) {
         </View>
 
         {/* Vendor Address (ONLY if present & valid) */}
-        {Boolean(bill.vendorAddress && bill.vendorAddress !== 'No address provided') && (
+        {Boolean(bill?.vendorAddress && bill.vendorAddress !== 'No address provided') && (
           <View style={styles.headerAddressBox}>
             <Text style={styles.headerAddressLabel}>📍 Vendor Address:</Text>
             <Text style={styles.headerAddressText} numberOfLines={2}>
@@ -776,9 +1373,7 @@ export default function VendorBillDetailScreen({ route, navigation }) {
         </View>
       </View>
 
-      <ScrollView
-        contentContainerStyle={styles.scrollContent}
-        showsVerticalScrollIndicator={false}>
+      <View style={styles.scrollContent}>
         {/* ============================================================== */}
         {/* TAB 1: INVOICE PRODUCT LINES (Always Structured Line Cards)    */}
         {/* ============================================================== */}
@@ -820,14 +1415,44 @@ export default function VendorBillDetailScreen({ route, navigation }) {
                           )}
                         </View>
 
+                        {/* Product Picker (All product types allowed; stock updates on Validate) */}
+                        {!isReadOnly && !isDebitNote && (
+                          <View style={{ marginBottom: 4 }}>
+                            <Text style={styles.editLabelSmall}>Product</Text>
+                            <TouchableOpacity
+                              style={styles.editInputLine}
+                              onPress={() =>
+                                setPickerModal({
+                                  visible: true,
+                                  title: 'Select Product',
+                                  relation: 'products',
+                                  field: 'lineProduct',
+                                  lineIndex: idx,
+                                  selectedValue: l.productId,
+                                  hideClear: false,
+                                })
+                              }>
+                              <Text
+                                style={{
+                                  color: l.productId ? colors.text : colors.textMuted,
+                                  fontSize: 12,
+                                  fontWeight: l.productId ? '600' : '400',
+                                }}
+                                numberOfLines={1}>
+                                📦 {l.product?.name || (l.productId ? l.description : 'Tap to pick product (or enter manual description below)')}
+                              </Text>
+                            </TouchableOpacity>
+                          </View>
+                        )}
+
                         {/* Description */}
-                        <Text style={styles.editLabelSmall}>Product / Description</Text>
+                        <Text style={styles.editLabelSmall}>Description</Text>
                         <TextInput
                           style={styles.editInputLine}
                           editable={!isReadOnly}
                           value={l.description}
                           onChangeText={v => handleUpdateLine(idx, 'description', v)}
-                          placeholder="Item description"
+                          placeholder="Item or service description"
                           placeholderTextColor={colors.textMuted}
                         />
 
@@ -846,7 +1471,7 @@ export default function VendorBillDetailScreen({ route, navigation }) {
 
                           <View style={styles.editNumberCol}>
                             <Text style={styles.editLabelSmall}>
-                              Unit Price ({bill.currency || 'INR'})
+                              Unit Price ({currencyCode})
                             </Text>
                             <TextInput
                               style={styles.editInputLine}
@@ -866,6 +1491,30 @@ export default function VendorBillDetailScreen({ route, navigation }) {
                             </View>
                           </View>
                         </View>
+
+                        {/* Taxes (several per line, Odoo tax_ids) */}
+                        <Text style={styles.editLabelSmall}>
+                          Taxes{l.hsnCode ? `  •  HSN ${l.hsnCode}` : ''}
+                        </Text>
+                        <TouchableOpacity
+                          style={styles.editInputLine}
+                          disabled={isReadOnly}
+                          onPress={() =>
+                            setPickerModal({
+                              visible: true,
+                              title: 'Add / Remove Tax',
+                              relation: 'taxes',
+                              field: 'lineTax',
+                              lineIndex: idx,
+                              params: { typeTaxUse: 'purchase' },
+                              hideClear: true,
+                            })
+                          }>
+                          <Text style={{ color: l.taxName ? colors.text : colors.textMuted, fontSize: 12 }}>
+                            🧾 {lineTaxLabel(l) || 'No tax'}  •  ₹{Number(l.taxAmount || 0).toFixed(2)}
+                            {!isReadOnly ? '   ✎ add / remove' : ''}
+                          </Text>
+                        </TouchableOpacity>
                       </View>
                     );
                   })
@@ -886,19 +1535,19 @@ export default function VendorBillDetailScreen({ route, navigation }) {
                 <View style={styles.totalsRow}>
                   <Text style={styles.totalsLabel}>Untaxed Amount:</Text>
                   <Text style={styles.totalsVal}>
-                    {bill.currency || 'INR'} {editUntaxed.toFixed(2)}
+                    {currencyCode} {editUntaxed.toFixed(2)}
                   </Text>
                 </View>
                 <View style={styles.totalsRow}>
                   <Text style={styles.totalsLabel}>Taxes (GST):</Text>
                   <Text style={styles.totalsVal}>
-                    {bill.currency || 'INR'} {editTax.toFixed(2)}
+                    {currencyCode} {editTax.toFixed(2)}
                   </Text>
                 </View>
                 <View style={[styles.totalsRow, styles.totalsRowGrand]}>
                   <Text style={styles.grandLabel}>Total Bill Amount:</Text>
                   <Text style={styles.grandVal}>
-                    {bill.currency || 'INR'} {editTotal.toFixed(2)}
+                    {currencyCode} {editTotal.toFixed(2)}
                   </Text>
                 </View>
                 {billState !== 'draft' && (
@@ -909,7 +1558,7 @@ export default function VendorBillDetailScreen({ route, navigation }) {
                         styles.residualVal,
                         residualAmt > 0 ? styles.residualDue : styles.residualZero,
                       ]}>
-                      {bill.currency || 'INR'} {residualAmt.toFixed(2)}
+                      {currencyCode} {residualAmt.toFixed(2)}
                     </Text>
                   </View>
                 )}
@@ -954,7 +1603,7 @@ export default function VendorBillDetailScreen({ route, navigation }) {
                 <Text style={styles.partnerAccountDesc}>
                   Account representing the outstanding credit liability owed to{' '}
                   <Text style={{ fontWeight: '700' }}>
-                    {bill.vendorName || bill.vendor?.name || 'this vendor'}
+                    {editForm.vendorName || bill?.vendorName || bill?.vendor?.name || 'this vendor'}
                   </Text>{' '}
                   for this invoice.
                 </Text>
@@ -964,7 +1613,7 @@ export default function VendorBillDetailScreen({ route, navigation }) {
 
               {/* Journal */}
               <View style={styles.otherInfoRow}>
-                <View style={{ flex: 1 }}>
+                <View style={styles.otherInfoLeft}>
                   <Text style={styles.otherInfoLabel}>Accounting Journal</Text>
                   <Text style={styles.otherInfoValBold}>{journalName}</Text>
                   <Text style={styles.otherInfoSub}>Purchase Journal for recording vendor liabilities</Text>
@@ -975,7 +1624,7 @@ export default function VendorBillDetailScreen({ route, navigation }) {
               </View>
 
               {/* Journal Entry # if posted */}
-              {Boolean(bill.accountMove?.name || bill.accountMoveId) && (
+              {Boolean(bill?.accountMove?.name || bill?.accountMoveId) && (
                 <>
                   <View style={styles.cardDivider} />
                   <TouchableOpacity
@@ -984,14 +1633,14 @@ export default function VendorBillDetailScreen({ route, navigation }) {
                     onPress={() =>
                       navigation.navigate(navigationScreen.VOUCHER, {
                         bill,
-                        moveId: bill.accountMoveId,
-                        move: bill.accountMove,
+                        moveId: bill?.accountMoveId,
+                        move: bill?.accountMove,
                       })
                     }>
-                    <View style={{ flex: 1 }}>
+                    <View style={styles.otherInfoLeft}>
                       <Text style={styles.otherInfoLabel}>General Ledger Entry (Voucher)</Text>
                       <Text style={[styles.otherInfoValBold, { color: colors.primary }]}>
-                        📑 {bill.accountMove?.name || 'Posted Accounting Voucher'}
+                        📑 {bill?.accountMove?.name || 'Posted Accounting Voucher'}
                       </Text>
                       <Text style={styles.otherInfoSub}>Tap to view accounting voucher</Text>
                     </View>
@@ -1007,73 +1656,64 @@ export default function VendorBillDetailScreen({ route, navigation }) {
             <View style={[styles.card, shadows.sm, { marginTop: spacing.md }]}>
               <Text style={styles.cardHeaderTitle}>ADDITIONAL PROCUREMENT DETAILS</Text>
 
-              {Boolean(bill.invoiceNumber || editForm.invoiceNumber) && (
+              {Boolean(bill?.invoiceNumber || editForm.invoiceNumber) && (
                 <View style={styles.procureRow}>
                   <Text style={styles.procureLabel}>Invoice Number</Text>
                   <Text style={[styles.procureVal, { fontWeight: '700', color: colors.primary }]}>
-                    {bill.invoiceNumber || editForm.invoiceNumber}
+                    {bill?.invoiceNumber || editForm.invoiceNumber}
                   </Text>
                 </View>
               )}
 
-              {Boolean(bill.receiptDate || editForm.receiptDate) && (
+              {Boolean(bill?.receiptDate || editForm.receiptDate) && (
                 <View style={styles.procureRow}>
                   <Text style={styles.procureLabel}>Receipt Date</Text>
                   <Text style={styles.procureVal}>
-                    {formatDate(bill.receiptDate || editForm.receiptDate)}
+                    {formatDate(bill?.receiptDate || editForm.receiptDate)}
                   </Text>
                 </View>
               )}
 
-              {Boolean(bill.deliverTo || editForm.deliverTo) && (
+              {Boolean(bill?.deliverTo || editForm.deliverTo) && (
                 <View style={styles.procureRow}>
                   <Text style={styles.procureLabel}>Deliver To</Text>
                   <Text style={[styles.procureVal, { fontWeight: '700' }]}>
-                    📦 {bill.deliverTo || editForm.deliverTo}
+                    📦 {bill?.deliverTo || editForm.deliverTo}
                   </Text>
                 </View>
               )}
 
-              {Boolean(bill.deliveryAddress || editForm.deliveryAddress) && (
+              {Boolean(bill?.deliveryAddress || editForm.deliveryAddress) && (
                 <View style={styles.procureRow}>
                   <Text style={styles.procureLabel}>Delivery Address</Text>
                   <Text style={styles.procureVal}>
-                    {bill.deliveryAddress || editForm.deliveryAddress}
+                    {bill?.deliveryAddress || editForm.deliveryAddress}
                   </Text>
                 </View>
               )}
 
-              {Boolean(bill.division?.name || editForm.divisionName) && (
-                <View style={styles.procureRow}>
-                  <Text style={styles.procureLabel}>Division</Text>
-                  <Text style={styles.procureVal}>
-                    🏭 {bill.division?.name || editForm.divisionName}
-                  </Text>
-                </View>
-              )}
-
-              {Boolean(bill.invoiceDate) && (
+              {Boolean(bill?.invoiceDate || editForm.billDate) && (
                 <View style={styles.procureRow}>
                   <Text style={styles.procureLabel}>Bill Date</Text>
-                  <Text style={styles.procureVal}>{formatDate(bill.invoiceDate)}</Text>
+                  <Text style={styles.procureVal}>{formatDate(bill?.invoiceDate || editForm.billDate)}</Text>
                 </View>
               )}
 
-              {Boolean(bill.dueDate) && (
+              {Boolean(bill?.dueDate || editForm.dueDate) && (
                 <View style={styles.procureRow}>
                   <Text style={styles.procureLabel}>Due Date</Text>
-                  <Text style={styles.procureVal}>{formatDate(bill.dueDate)}</Text>
+                  <Text style={styles.procureVal}>{formatDate(bill?.dueDate || editForm.dueDate)}</Text>
                 </View>
               )}
 
-              {Boolean(bill.sourceDocument) && (
+              {Boolean(bill?.sourceDocument || editForm.sourceDocument) && (
                 <View style={styles.procureRow}>
                   <Text style={styles.procureLabel}>Source Document</Text>
-                  <Text style={styles.procureVal}>{bill.sourceDocument}</Text>
+                  <Text style={styles.procureVal}>{bill?.sourceDocument || editForm.sourceDocument}</Text>
                 </View>
               )}
 
-              {Boolean(bill.vendor?.paymentTerm?.name) && (
+              {Boolean(bill?.vendor?.paymentTerm?.name) && (
                 <View style={styles.procureRow}>
                   <Text style={styles.procureLabel}>Payment Terms</Text>
                   <Text style={styles.procureVal}>{bill.vendor.paymentTerm.name}</Text>
@@ -1082,6 +1722,7 @@ export default function VendorBillDetailScreen({ route, navigation }) {
             </View>
           </View>
         )}
+      </View>
       </ScrollView>
 
       {/* REGISTER PAYMENT MODAL */}
@@ -1094,7 +1735,7 @@ export default function VendorBillDetailScreen({ route, navigation }) {
           <View style={[styles.modalBox, shadows.md]}>
             <Text style={styles.modalTitle}>Register Vendor Payment</Text>
             <Text style={styles.modalSub}>
-              Bill #{bill.billNumber} • Total Due: ₹{residualAmt.toFixed(2)}
+              Bill #{bill?.billNumber || 'Draft'} • Total Due: ₹{residualAmt.toFixed(2)}
             </Text>
 
             {/* Select Journal (Bank or Cash) */}
@@ -1154,11 +1795,42 @@ export default function VendorBillDetailScreen({ route, navigation }) {
         </View>
       </Modal>
 
+      {/* CANCEL INVOICE WIZARD */}
+      <CancelReasonModal
+        visible={cancelModalOpen}
+        title={isDebitNote ? 'Cancel Debit Note' : 'Cancel Invoice'}
+        confirmLabel={isDebitNote ? 'Cancel Debit Note' : 'Cancel Invoice'}
+        subtitle={`${bill?.billNumber || 'Draft'} · ${bill?.vendorName || bill?.vendor?.name || 'Vendor'} · ₹${Number(bill?.amountTotal || 0).toFixed(2)}`}
+        warning={
+          billState === 'draft'
+            ? null
+            : isDebitNote
+            ? 'Its journal entry will be cancelled and the amount added back to the original bill.'
+            : 'Its journal entry will be cancelled and removed from the vendor ledger.'
+        }
+        loading={cancelling}
+        onClose={() => setCancelModalOpen(false)}
+        onConfirm={handleConfirmCancel}
+      />
+
+      {/* ADD DEBIT NOTE WIZARD */}
+      <CreditNoteWizard
+        kind="debit"
+        visible={debitModalOpen}
+        invoice={bill}
+        onClose={() => setDebitModalOpen(false)}
+        onCreated={handleDebitNoteCreated}
+      />
+
       {/* RELATION PICKER MODAL (Vendor / Warehouse) */}
       <PickerModal
         visible={pickerModal.visible}
         title={pickerModal.title}
         relation={pickerModal.relation}
+        options={pickerModal.options}
+        params={pickerModal.params}
+        selectedValue={pickerModal.selectedValue}
+        hideClear={pickerModal.hideClear}
         onClose={() => setPickerModal(p => ({ ...p, visible: false }))}
         onSelect={handleSelectPicker}
       />
@@ -1405,9 +2077,15 @@ const styles = StyleSheet.create({
     color: colors.primary,
     fontWeight: '700',
   },
+  pageScroll: {
+    flex: 1,
+  },
+  pageScrollContent: {
+    flexGrow: 1,
+    paddingBottom: spacing.xxl,
+  },
   scrollContent: {
     padding: spacing.md,
-    paddingBottom: spacing.xxl,
   },
   tabContent: {
     gap: spacing.md,
@@ -1574,18 +2252,23 @@ const styles = StyleSheet.create({
   },
   otherInfoRow: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     justifyContent: 'space-between',
     alignItems: 'center',
     paddingVertical: 8,
+    gap: spacing.sm,
   },
   otherInfoRowNoMargin: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     justifyContent: 'space-between',
     alignItems: 'center',
     marginBottom: 6,
+    gap: 6,
   },
   otherInfoLeft: {
     flex: 1,
+    minWidth: 140,
   },
   otherInfoLabel: {
     fontSize: 12,
@@ -1620,11 +2303,13 @@ const styles = StyleSheet.create({
     borderColor: '#BFDBFE',
   },
   partnerAccountTitle: {
+    flexShrink: 1,
     fontSize: 12,
     fontWeight: '800',
     color: '#1D4ED8',
   },
   partnerAccountCodeName: {
+    flexShrink: 1,
     fontSize: 14,
     fontWeight: '800',
     color: '#1E40AF',
@@ -1636,6 +2321,8 @@ const styles = StyleSheet.create({
     lineHeight: 15,
   },
   opTypeBadge: {
+    flexShrink: 1,
+    maxWidth: '100%',
     backgroundColor: '#F3E8FF',
     paddingHorizontal: 8,
     paddingVertical: 4,
@@ -1649,6 +2336,8 @@ const styles = StyleSheet.create({
     color: '#7E22CE',
   },
   payableBadge: {
+    flexShrink: 1,
+    maxWidth: '100%',
     backgroundColor: '#DBEAFE',
     paddingHorizontal: 8,
     paddingVertical: 3,
@@ -1662,6 +2351,8 @@ const styles = StyleSheet.create({
     color: '#1E40AF',
   },
   journalBadge: {
+    flexShrink: 1,
+    maxWidth: '100%',
     backgroundColor: '#F1F5F9',
     paddingHorizontal: 8,
     paddingVertical: 3,
@@ -1675,6 +2366,8 @@ const styles = StyleSheet.create({
     color: '#475569',
   },
   postedBadge: {
+    flexShrink: 1,
+    maxWidth: '100%',
     backgroundColor: '#DCFCE7',
     paddingHorizontal: 8,
     paddingVertical: 3,
@@ -1688,20 +2381,24 @@ const styles = StyleSheet.create({
   procureRow: {
     flexDirection: 'row',
     justifyContent: 'space-between',
-    alignItems: 'center',
+    alignItems: 'flex-start',
+    gap: spacing.sm,
     paddingVertical: 6,
     borderBottomWidth: 1,
     borderBottomColor: colors.border,
   },
   procureLabel: {
+    flexShrink: 0,
+    maxWidth: '45%',
     fontSize: 12,
     color: colors.textMuted,
   },
   procureVal: {
+    flex: 1,
+    flexShrink: 1,
     fontSize: 12,
     fontWeight: '700',
     color: colors.text,
-    maxWidth: '60%',
     textAlign: 'right',
   },
   journalHeaderRow: {
@@ -1843,6 +2540,106 @@ const styles = StyleSheet.create({
     fontSize: 11,
     fontWeight: '600',
     color: colors.text,
+  },
+  dnBox: {
+    backgroundColor: '#FFF8EE',
+    borderWidth: 1,
+    borderColor: '#FBE0B8',
+    borderRadius: radius.md,
+    padding: spacing.sm,
+    marginBottom: spacing.sm,
+  },
+  dnReadOnly: { backgroundColor: colors.surfaceSubtle, justifyContent: 'center' },
+  dnReadOnlyText: { fontSize: 13, color: colors.text, fontWeight: '600' },
+  dnRequired: { color: colors.danger, fontWeight: '900' },
+  dnTypeRow: { flexDirection: 'row', gap: spacing.sm },
+  dnTypeChip: {
+    flex: 1,
+    alignItems: 'center',
+    paddingVertical: 9,
+    borderRadius: radius.md,
+    borderWidth: 1.5,
+    borderColor: colors.border,
+    backgroundColor: colors.surface,
+  },
+  dnTypeChipOn: { borderColor: '#EA8A00', backgroundColor: '#EA8A00' },
+  dnTypeChipOff: { opacity: 0.45 },
+  dnTypeText: { fontSize: 13, fontWeight: '700', color: colors.textMuted },
+  dnTypeTextOn: { color: '#FFFFFF' },
+  dnHint: { fontSize: 11, color: colors.textMuted, marginTop: 6, marginBottom: spacing.sm },
+  secondaryActionsRow: {
+    flexDirection: 'row',
+    gap: spacing.sm,
+    marginTop: spacing.sm,
+    marginBottom: spacing.xs,
+  },
+  btnOutline: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: 9,
+    paddingHorizontal: spacing.sm,
+    borderRadius: radius.md,
+    borderWidth: 1.5,
+  },
+  btnOutlineDanger: { borderColor: '#F5B5AE', backgroundColor: colors.dangerSoft },
+  btnOutlineDebit: { borderColor: '#FCD9A8', backgroundColor: '#FFF7EC' },
+  btnOutlineIcon: {
+    width: 22,
+    height: 22,
+    borderRadius: 11,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginRight: 6,
+  },
+  btnOutlineIconDanger: { backgroundColor: colors.danger },
+  btnOutlineIconDebit: { backgroundColor: '#EA8A00' },
+  btnOutlineIconText: { color: '#FFFFFF', fontSize: 12, fontWeight: '900' },
+  btnOutlineTextDanger: { color: colors.danger, fontSize: 13, fontWeight: '800' },
+  btnOutlineTextDebit: { color: '#B45F00', fontSize: 13, fontWeight: '800' },
+  debitInfoBanner: {
+    marginBottom: spacing.xs,
+    backgroundColor: '#FFF7EC',
+    borderRadius: radius.sm,
+    paddingVertical: 7,
+    paddingHorizontal: spacing.sm + 2,
+  },
+  debitInfoText: { color: '#9A4F00', fontSize: 12, fontWeight: '700' },
+  btnResetDraft: {
+    marginTop: spacing.sm,
+    alignSelf: 'stretch',
+    alignItems: 'center',
+    paddingVertical: 9,
+    borderRadius: radius.md,
+    backgroundColor: colors.primary,
+  },
+  btnResetDraftText: { color: '#FFFFFF', fontSize: 13, fontWeight: '800' },
+  cancelledBanner: {
+    backgroundColor: colors.dangerSoft,
+    borderWidth: 1,
+    borderColor: '#FCA5A5',
+    borderRadius: radius.sm,
+    paddingVertical: 8,
+    paddingHorizontal: spacing.sm + 2,
+    gap: 2,
+  },
+  cancelledBannerTitle: {
+    color: colors.danger,
+    fontSize: 13,
+    fontWeight: '800',
+  },
+  cancelledBannerText: {
+    color: colors.text,
+    fontSize: 12,
+  },
+  cancelledBannerLabel: {
+    fontWeight: '700',
+  },
+  cancelledBannerMeta: {
+    color: colors.textMuted,
+    fontSize: 11,
+    marginTop: 2,
   },
   modalOverlay: {
     flex: 1,

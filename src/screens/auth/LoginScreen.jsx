@@ -12,11 +12,15 @@ import {
   ActivityIndicator,
   Animated,
 } from 'react-native';
+import GeoSelect from '../../components/GeoSelect';
 import { useAuth } from '../../context/AuthContext';
 import { getErrorMessage } from '../../api/client';
+import { authApi } from '../../api/auth';
 import { colors, radius, spacing, shadows } from '../../theme/theme';
+import { KeyboardAwareScrollView } from 'react-native-keyboard-aware-scroll-view';
 
-const COMPANY_TYPES = [
+/** Fallbacks used until (or if) /companies/registration-options loads. */
+const DEFAULT_COMPANY_TYPES = [
   { key: 'pvt_ltd', label: 'Pvt Ltd' },
   { key: 'llc', label: 'LLC' },
   { key: 'proprietorship', label: 'Proprietorship' },
@@ -31,8 +35,8 @@ export default function LoginScreen() {
   const [activeTab, setActiveTab] = useState('signin');
 
   // Sign In fields
-  const [email, setEmail] = useState('admin@example.com');
-  const [password, setPassword] = useState('admin123');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
 
   // Sign Up fields
@@ -44,6 +48,32 @@ export default function LoginScreen() {
   // Company Specific fields
   const [companyName, setCompanyName] = useState('');
   const [companyType, setCompanyType] = useState('pvt_ltd');
+
+  // Signup options come from the backend; the constants above are fallbacks.
+  const [companyTypes, setCompanyTypes] = useState(DEFAULT_COMPANY_TYPES);
+
+  useEffect(() => {
+    let cancelled = false;
+    authApi
+      .getRegistrationOptions()
+      .then(opts => {
+        if (cancelled || !opts) return;
+        if (Array.isArray(opts.companyTypes) && opts.companyTypes.length) {
+          setCompanyTypes(opts.companyTypes);
+          setCompanyType(prev =>
+            opts.companyTypes.some(t => t.key === prev)
+              ? prev
+              : opts.defaultCompanyType || opts.companyTypes[0].key,
+          );
+        }
+      })
+      .catch(() => {
+        // Keep the fallback options if the request fails.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
   const [companyCode, setCompanyCode] = useState('');
   const [gstin, setGstin] = useState('');
   const [companyEmail, setCompanyEmail] = useState('');
@@ -140,21 +170,33 @@ export default function LoginScreen() {
     <View style={styles.container}>
       <StatusBar barStyle="light-content" backgroundColor="#0F172A" />
 
-      <KeyboardAvoidingView
+      {/* <KeyboardAvoidingView
         style={styles.keyboardView}
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-        <ScrollView
+        behavior={Platform.OS === 'ios' ? 'padding' : undefined}> */}
+        {/* <ScrollView
           contentContainerStyle={styles.scrollContent}
           keyboardShouldPersistTaps="handled"
-          showsVerticalScrollIndicator={false}>
+          
+          showsVerticalScrollIndicator={false}> */}
           {/* Header Branding */}
+           <KeyboardAwareScrollView
+      style={{ flex: 1 }}
+      contentContainerStyle={styles.scrollContent}
+      enableOnAndroid={true}
+      enableAutomaticScroll={true}
+      extraScrollHeight={100}
+      keyboardShouldPersistTaps="handled"
+      keyboardOpeningTime={0}
+      showsVerticalScrollIndicator={true}
+      enableResetScrollToCoords={false}
+    >
           <View style={styles.header}>
             <View style={styles.iconCircle}>
               <Text style={styles.iconEmoji}>🏢</Text>
             </View>
             <View style={styles.badge}>
               <View style={styles.badgeDot} />
-              <Text style={styles.badgeText}>MULTI-TENANT ERP CLOUD</Text>
+              <Text style={styles.badgeText}>MULTI-TENANT ERP </Text>
             </View>
             <Text style={styles.appTitle}>ERP</Text>
             <Text style={styles.appSubtitle}>
@@ -276,7 +318,7 @@ export default function LoginScreen() {
                   )}
                 </TouchableOpacity>
 
-                {/* Quick Demo Pre-fill */}
+                {/* Quick Demo Pre-fill 
                 <View style={styles.demoSection}>
                   <Text style={styles.demoTitle}>Default Admin Login:</Text>
                   <TouchableOpacity
@@ -290,22 +332,22 @@ export default function LoginScreen() {
                       👤 admin@example.com (Password: admin123)
                     </Text>
                   </TouchableOpacity>
-                </View>
+                </View>*/}
               </View>
             ) : (
               /* ================= COMPANY SIGN UP TAB ================= */
               <View>
-                <View style={styles.infoBanner}>
-                  <Text style={styles.infoBannerIcon}>✨</Text>
-                  <Text style={styles.infoBannerText}>
+                {/* <View style={styles.infoBanner}> */}
+                  {/* <Text style={styles.infoBannerIcon}>✨</Text> */}
+                  {/* <Text style={styles.infoBannerText}>
                     Creates your company with isolated products, warehouse, categories, and accounting journals.
-                  </Text>
-                </View>
+                  </Text> */}
+                {/* </View> */}
 
                 {/* Company Type Chips */}
                 <Text style={styles.label}>Company Structure</Text>
                 <View style={styles.chipsRow}>
-                  {COMPANY_TYPES.map((t) => (
+                  {companyTypes.map((t) => (
                     <TouchableOpacity
                       key={t.key}
                       style={[
@@ -389,43 +431,49 @@ export default function LoginScreen() {
 
                 <View style={styles.twoColRow}>
                   <View style={[styles.inputGroup, { flex: 1, marginRight: 8 }]}>
-                    <Text style={styles.label}>City</Text>
-                    <View style={styles.inputWrapper}>
-                      <TextInput
-                        value={city}
-                        onChangeText={setCity}
-                        placeholder="Mumbai"
-                        placeholderTextColor="#94A3B8"
-                        style={styles.textInput}
-                      />
-                    </View>
+                    <Text style={styles.label}>Country</Text>
+                    <GeoSelect
+                      kind="country"
+                      value={country}
+                      onChange={val => {
+                        if (val !== country) {
+                          setStateName('');
+                          setCity('');
+                        }
+                        setCountry(val || '');
+                      }}
+                      placeholder="India"
+                      style={styles.geoInput}
+                    />
                   </View>
                   <View style={[styles.inputGroup, { flex: 1, marginLeft: 8 }]}>
                     <Text style={styles.label}>State</Text>
-                    <View style={styles.inputWrapper}>
-                      <TextInput
-                        value={stateName}
-                        onChangeText={setStateName}
-                        placeholder="Maharashtra"
-                        placeholderTextColor="#94A3B8"
-                        style={styles.textInput}
-                      />
-                    </View>
+                    <GeoSelect
+                      kind="state"
+                      value={stateName}
+                      country={country}
+                      onChange={val => {
+                        if (val !== stateName) setCity('');
+                        setStateName(val || '');
+                      }}
+                      placeholder="Maharashtra"
+                      style={styles.geoInput}
+                    />
                   </View>
                 </View>
 
                 <View style={styles.twoColRow}>
                   <View style={[styles.inputGroup, { flex: 1, marginRight: 8 }]}>
-                    <Text style={styles.label}>Country</Text>
-                    <View style={styles.inputWrapper}>
-                      <TextInput
-                        value={country}
-                        onChangeText={setCountry}
-                        placeholder="India"
-                        placeholderTextColor="#94A3B8"
-                        style={styles.textInput}
-                      />
-                    </View>
+                    <Text style={styles.label}>City</Text>
+                    <GeoSelect
+                      kind="city"
+                      value={city}
+                      country={country}
+                      state={stateName}
+                      onChange={val => setCity(val || '')}
+                      placeholder="Mumbai"
+                      style={styles.geoInput}
+                    />
                   </View>
                   <View style={[styles.inputGroup, { flex: 1, marginLeft: 8 }]}>
                     <Text style={styles.label}>Zip / Pincode</Text>
@@ -555,13 +603,27 @@ export default function LoginScreen() {
               Secured with JWT & Role-Based Access Control
             </Text>
           </View>
-        </ScrollView>
-      </KeyboardAvoidingView>
+        {/* </ScrollView>
+      </KeyboardAvoidingView> */}
+      </KeyboardAwareScrollView>
     </View>
   );
 }
 
 const styles = StyleSheet.create({
+  requiredStar: {
+    color: colors.danger,
+  },
+  // Matches inputWrapper so the dropdowns line up with the text inputs.
+  geoInput: {
+    borderColor: '#E2E8F0',
+    borderRadius: radius.sm,
+    backgroundColor: '#F8FAFC',
+    paddingHorizontal: spacing.sm,
+    paddingVertical: 0,
+    minHeight: 44,
+    height: 44,
+  },
   container: {
     flex: 1,
     backgroundColor: '#0F172A',

@@ -9,6 +9,8 @@ import { createCrudApi } from '../../api/crud';
 import { getErrorMessage } from '../../api/client';
 import { getEntity } from '../../config/entities';
 import ProductStockModal from '../../components/ProductStockModal';
+import { capitalizeWords } from '../../utils/textFormat';
+import ProductImage from '../../components/ProductImage';
 import { colors, radius, spacing, shadows, typography } from '../../theme/theme';
 
 export default function EntityListScreen({ route, navigation }) {
@@ -94,7 +96,9 @@ export default function EntityListScreen({ route, navigation }) {
     if (!entity || !api) return;
     Alert.alert(
       `Delete ${entity.singular}?`,
-      `"${item[entity.primaryField] ?? item.name ?? item.id}" will be removed. This cannot be undone from the app.`,
+      entity.key === 'products'
+        ? `"${item.name}" will be archived and hidden from lists. Stock history is kept.`
+        : `"${item[entity.primaryField] ?? item.name ?? item.id}" will be removed. This cannot be undone from the app.`,
       [
         { text: 'Cancel', style: 'cancel' },
         {
@@ -114,10 +118,22 @@ export default function EntityListScreen({ route, navigation }) {
   };
 
   const renderSubtitle = item => {
+    // Entities may describe their own list line (see `listSubtitle` in config/entities).
+    if (typeof entity?.listSubtitle === 'function') return entity.listSubtitle(item);
     const parts = [];
     if (entity?.secondaryField) {
       const val = item[entity.secondaryField];
       if (val !== null && val !== undefined && val !== '') parts.push(String(val));
+    }
+    if (entityKey === 'uoms') {
+      const cat = item.category?.name ? capitalizeWords(item.category.name) : null;
+      if (item.uomType === 'reference') {
+        parts.push(cat ? `${cat} · Reference unit` : 'Reference unit');
+      } else if (item.uomType) {
+        const f = Number(item.factor);
+        parts.push(`${cat ? `${cat} · ` : ''}${item.uomType === 'bigger' ? 'Bigger' : 'Smaller'} · ratio ${f}`);
+      }
+      if (item.uqc?.name) parts.push(`UQC: ${item.uqc.name}`);
     }
     if (entityKey === 'products' || entityKey === 'product') {
       if (item.lotNumber) {
@@ -229,7 +245,11 @@ export default function EntityListScreen({ route, navigation }) {
             return (
               <ListRow
                 icon={entity.icon}
-                title={item[entity.primaryField] ?? item.name ?? item.code ?? item.id ?? '—'}
+                leading={entity.hasImage ? <ProductImage product={item} size={44} /> : undefined}
+                title={(() => {
+                  const t = item[entity.primaryField] ?? item.name ?? item.code ?? item.id ?? '—';
+                  return entity.capitalizeLabel ? capitalizeWords(t) : t;
+                })()}
                 subtitle={renderSubtitle(item)}
                 badge={isProduct ? `${onHand} on hand` : undefined}
                 onBadgePress={

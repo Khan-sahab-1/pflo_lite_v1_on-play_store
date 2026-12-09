@@ -10,6 +10,7 @@ import {
   View,
 } from 'react-native';
 import { useAuth } from '../../context/AuthContext';
+import { canAccessScreen } from '../../utils/access';
 import { colors as C } from '../../theme/theme';
 
 const COMING_SOON = [
@@ -38,7 +39,7 @@ const COMING_SOON = [
     key: 'Settings',
     icon: '⚙️',
     title: 'Settings',
-    subtitle: 'Divisions, users & access control',
+    subtitle: 'Users & access control',
     screen: 'Settings',
   },
 ];
@@ -154,6 +155,12 @@ export default function DashboardScreen({ navigation }) {
   const companyName =
     (typeof user?.company === 'object' ? user?.company?.name : user?.company) || '';
 
+  // Only show modules the user has at least 'user' access to.
+  const showInventory = canAccessScreen(user, 'InventoryMenu');
+  const visibleModules = COMING_SOON.filter(
+    item => !item.screen || canAccessScreen(user, item.screen),
+  );
+
   return (
     <View style={styles.root}>
       <StatusBar barStyle="light-content" backgroundColor={C.ink} />
@@ -171,11 +178,28 @@ export default function DashboardScreen({ navigation }) {
 
         {/* Body */}
         <View style={styles.body}>
-          <FeaturedCard onPress={() => navigation.navigate('InventoryMenu')} />
+          {showInventory && (
+            <FeaturedCard onPress={() => navigation.navigate('InventoryMenu')} />
+          )}
 
-          <Text style={styles.sectionTitle}>More modules</Text>
+          {!showInventory && visibleModules.length === 0 && (
+            <View style={styles.noAccess} accessible accessibilityRole="text">
+              <Text style={styles.noAccessIcon}>🔒</Text>
+              <Text style={styles.noAccessTitle}>No modules assigned</Text>
+              <Text style={styles.noAccessSub}>
+                Your account doesn't have access to any module yet. Please
+                contact your company administrator.
+              </Text>
+            </View>
+          )}
+
+          {visibleModules.length > 0 && (
+            <Text style={[styles.sectionTitle, !showInventory && styles.sectionTitleFirst]}>
+              {showInventory ? 'More modules' : 'Modules'}
+            </Text>
+          )}
           <View style={styles.grid}>
-            {COMING_SOON.map(item => (
+            {visibleModules.map(item => (
               <ModuleTile
                 key={item.key}
                 item={item}
@@ -298,6 +322,24 @@ const styles = StyleSheet.create({
     letterSpacing: -0.2,
     marginTop: 32,
     marginBottom: 14,
+  },
+  sectionTitleFirst: { marginTop: 0 },
+  noAccess: {
+    alignItems: 'center',
+    backgroundColor: C.surface,
+    borderRadius: 20,
+    borderWidth: 1,
+    borderColor: C.border,
+    padding: 24,
+  },
+  noAccessIcon: { fontSize: 34, marginBottom: 10 },
+  noAccessTitle: { color: C.text, fontSize: 17, fontWeight: '700' },
+  noAccessSub: {
+    color: C.textMuted,
+    fontSize: 14,
+    lineHeight: 20,
+    textAlign: 'center',
+    marginTop: 6,
   },
   grid: {
     flexDirection: 'row',

@@ -18,6 +18,7 @@ import { navigationScreen } from '../../navigation/navigationScreen/navigationSc
 import { salesApi } from '../../api/sales';
 import { colors, radius, spacing, typography, shadows } from '../../theme/theme';
 import { formatDate } from '../../utils/dateUtils';
+import { withGstinWarning } from '../../utils/gstinWarning';
 
 const ORDER_TYPE_LABELS = {
   adhoc: { label: 'Adhoc', bg: '#EFF6FF', fg: '#2563EB' },
@@ -139,7 +140,10 @@ export default function SalesOrdersListScreen() {
           onPress: async () => {
             setActionLoadingId(orderId);
             try {
-              const res = await salesApi.approveOrder(orderId);
+              const res = await withGstinWarning(proceed =>
+                salesApi.approveOrder(orderId, { gstinWarningProceed: proceed }),
+              );
+              if (!res) return;
               const billNo = res?.customerInvoice?.invoiceNumber || 'Draft Bill';
               const pickingNo = res?.stockPicking?.name || 'Created';
               Alert.alert(
@@ -174,73 +178,6 @@ export default function SalesOrdersListScreen() {
     );
   };
 
-  // Workflow Action 3: Deliver Goods (Validate Delivery)
-  const handleDeliverGoods = async order => {
-    const invoices =
-      order.customerInvoices && order.customerInvoices.length > 0
-        ? order.customerInvoices
-        : order.customerInvoice
-        ? [order.customerInvoice]
-        : [];
-    const isAnyBillValidated = invoices.some(inv => {
-      const s = (inv?.state || '').toLowerCase();
-      return s === 'open' || s === 'posted' || s === 'paid';
-    });
-
-    if (!isAnyBillValidated) {
-      Alert.alert(
-        'Invoice Validation Required',
-        `Stock delivery cannot be validated yet!\n\nAt least one Customer Bill must be validated before physical goods can be delivered out of warehouse stock.\n\nWould you like to open and validate the Customer Bill now?`,
-        [
-          { text: 'Cancel', style: 'cancel' },
-          {
-            text: 'Open Customer Bill',
-            onPress: () => {
-              if (invoices.length === 1) {
-                navigation.navigate(navigationScreen.CUSTOMER_INVOICE_DETAIL, {
-                  invoice: invoices[0],
-                  invoiceId: invoices[0].id,
-                });
-              } else {
-                navigation.navigate(navigationScreen.SALES_ORDER_FORM, {
-                  order,
-                  orderId: order.id,
-                });
-              }
-            },
-          },
-        ],
-      );
-      return;
-    }
-
-    Alert.alert(
-      'Deliver Goods (Validate Dispatch)',
-      `Deliver goods for ${order.soNumber || order.name}? This will mark the Delivery Order & Moves as DONE and deduct Warehouse on-hand stock.`,
-      [
-        { text: 'Cancel', style: 'cancel' },
-        {
-          text: 'Deliver & Deduct Stock',
-          onPress: async () => {
-            setActionLoadingId(order.id);
-            try {
-              await salesApi.deliverGoods(order.id);
-              Alert.alert(
-                'Stock Updated!',
-                `Goods for ${order.soNumber || order.name} delivered!\n\nWarehouse stock quants have been updated and stock valuation recorded.`,
-              );
-              loadData();
-            } catch (err) {
-              Alert.alert('Validation Error', err?.response?.data?.message || 'Failed to deliver goods');
-            } finally {
-              setActionLoadingId(null);
-            }
-          },
-        },
-      ],
-    );
-  };
-
   const renderListItem = ({ item }) => {
     const typeMeta = ORDER_TYPE_LABELS[item.type] || ORDER_TYPE_LABELS.adhoc;
     const formattedAmount = Number(item.totalAmount || item.amountTotal || 0).toLocaleString('en-IN', {
@@ -253,9 +190,10 @@ export default function SalesOrdersListScreen() {
       typeof item.customer === 'string'
         ? item.customer
         : item.customer?.name || 'General Customer';
-    const locationName = item.warehouse?.name || item.division?.name || 'Main Warehouse';
+    const locationName = item.warehouse?.name || 'Main Warehouse';
     const isToApprove = item.state === 'sent_for_approval' || item.state === 'to_approve';
-    const isApproved = item.state === 'approved' || item.state === 'sale';
+    const isApproved =
+      item.state === 'approved' || item.state === 'sale' || item.state === 'done';
     const isDraft = item.state === 'draft';
 
     const invoices =
@@ -265,10 +203,6 @@ export default function SalesOrdersListScreen() {
         ? [item.customerInvoice]
         : [];
     const invoiceCount = item.customerInvoiceCount || invoices.length;
-    const isAnyBillValidated = invoices.some(inv => {
-      const s = (inv?.state || '').toLowerCase();
-      return s === 'open' || s === 'posted' || s === 'paid';
-    });
 
     return (
       <TouchableOpacity
@@ -377,26 +311,11 @@ export default function SalesOrdersListScreen() {
                     </Text>
                   </View>
                 ) : (
-                  <TouchableOpacity
-                    style={[
-                      styles.btnReceive,
-                      !isAnyBillValidated && styles.btnReceiveLocked,
-                    ]}
-                    activeOpacity={0.8}
-                    disabled={isActionLoading}
-                    onPress={() => handleDeliverGoods(item)}>
-                    <Text
-                      style={[
-                        styles.btnReceiveText,
-                        !isAnyBillValidated && styles.btnReceiveTextLocked,
-                      ]}>
-                      {isActionLoading
-                        ? 'Delivering...'
-                        : isAnyBillValidated
-                        ? `📦 Deliver Goods (${item.stockPicking.name}) →`
-                        : `🔒 Validate Bill First to Deliver Stock`}
+                  <View style={[styles.btnReceive, styles.btnReceiveLocked]}>
+                    <Text style={[styles.btnReceiveText, styles.btnReceiveTextLocked]}>
+                      🚚 Delivery {item.stockPicking.name}: automatic once invoices are validated
                     </Text>
-                  </TouchableOpacity>
+                  </View>
                 )
               )}
             </View>
@@ -417,10 +336,10 @@ export default function SalesOrdersListScreen() {
       typeof item.customer === 'string'
         ? item.customer
         : item.customer?.name || 'General Customer';
-    const divisionName = item.division?.name || 'Main Division';
     const warehouseName = item.warehouse?.name || 'Main Warehouse';
     const isToApprove = item.state === 'sent_for_approval' || item.state === 'to_approve';
-    const isApproved = item.state === 'approved' || item.state === 'sale';
+    const isApproved =
+      item.state === 'approved' || item.state === 'sale' || item.state === 'done';
     const isDraft = item.state === 'draft';
 
     const invoices =
@@ -430,10 +349,6 @@ export default function SalesOrdersListScreen() {
         ? [item.customerInvoice]
         : [];
     const invoiceCount = item.customerInvoiceCount || invoices.length;
-    const isAnyBillValidated = invoices.some(inv => {
-      const s = (inv?.state || '').toLowerCase();
-      return s === 'open' || s === 'posted' || s === 'paid';
-    });
 
     return (
       <TouchableOpacity
@@ -455,7 +370,7 @@ export default function SalesOrdersListScreen() {
           <StateBadge state={item.state} />
         </View>
 
-        {/* Customer & Division Info */}
+        {/* Customer & Warehouse Info */}
         <View style={styles.cardBody}>
           <View style={styles.infoRow}>
             <Text style={styles.infoIcon}>🏢</Text>
@@ -465,8 +380,8 @@ export default function SalesOrdersListScreen() {
           </View>
           <View style={styles.infoRow}>
             <Text style={styles.infoIcon}>🏷️</Text>
-            <Text style={styles.divisionText} numberOfLines={1}>
-              {divisionName} • {warehouseName}
+            <Text style={styles.warehouseText} numberOfLines={1}>
+              {warehouseName}
             </Text>
           </View>
         </View>
@@ -557,26 +472,11 @@ export default function SalesOrdersListScreen() {
                     </Text>
                   </View>
                 ) : (
-                  <TouchableOpacity
-                    style={[
-                      styles.btnReceive,
-                      !isAnyBillValidated && styles.btnReceiveLocked,
-                    ]}
-                    activeOpacity={0.8}
-                    disabled={isActionLoading}
-                    onPress={() => handleDeliverGoods(item)}>
-                    <Text
-                      style={[
-                        styles.btnReceiveText,
-                        !isAnyBillValidated && styles.btnReceiveTextLocked,
-                      ]}>
-                      {isActionLoading
-                        ? 'Delivering...'
-                        : isAnyBillValidated
-                        ? `📦 Deliver Goods (${item.stockPicking.name}) →`
-                        : `🔒 Validate Bill First to Deliver Stock`}
+                  <View style={[styles.btnReceive, styles.btnReceiveLocked]}>
+                    <Text style={[styles.btnReceiveText, styles.btnReceiveTextLocked]}>
+                      🚚 Delivery {item.stockPicking.name}: automatic once invoices are validated
                     </Text>
-                  </TouchableOpacity>
+                  </View>
                 )
               )}
             </View>
@@ -600,7 +500,6 @@ export default function SalesOrdersListScreen() {
           (item.name || '').toLowerCase().includes(query) ||
           (item.soNumber || '').toLowerCase().includes(query) ||
           cName.toLowerCase().includes(query) ||
-          (item.division?.name || '').toLowerCase().includes(query) ||
           (item.warehouse?.name || '').toLowerCase().includes(query)
         );
       })
@@ -614,7 +513,7 @@ export default function SalesOrdersListScreen() {
           <Text style={styles.searchIcon}>🔍</Text>
           <TextInput
             style={styles.searchInput}
-            placeholder="Search SO #, Customer, or Division..."
+            placeholder="Search SO #, Customer, or Warehouse..."
             placeholderTextColor={colors.textMuted}
             value={search}
             onChangeText={setSearch}
@@ -942,7 +841,7 @@ const styles = StyleSheet.create({
     color: colors.text,
     flex: 1,
   },
-  divisionText: {
+  warehouseText: {
     ...typography.caption,
     color: colors.textMuted,
     flex: 1,

@@ -17,6 +17,15 @@ import { colors, radius, spacing, shadows, typography } from '../../theme/theme'
 import { navigationScreen } from '../../navigation/navigationScreen/navigationScreen';
 import DateTimePickerModal from "react-native-modal-datetime-picker";
 import { formatDate } from '../../utils/dateUtils';
+import { productTaxesApi } from '../../api/products';
+import {
+  lineTaxLabel,
+  lineTaxPayload,
+  lineTaxState,
+  lineTaxesFromServer,
+  previewLineTax,
+  toggleLineTax,
+} from '../../utils/lineTaxes';
 
 function getTodayString() {
   const d = new Date();
@@ -99,12 +108,6 @@ export default function PurchaseOrderform({ navigation, route }) {
     : null
 );
 
-  const [division, setDivision] = useState(initialOrder?.division ? {
-    value: initialOrder.division.id,
-    label: initialOrder.division.code ? `${initialOrder.division.name} (${initialOrder.division.code})` : initialOrder.division.name,
-    record: initialOrder.division,
-  } : null);
-
   const [currency, setCurrency] = useState(initialOrder?.currency || 'INR');
   const [orderDate, setOrderDate] = useState(
     initialOrder?.orderDate ? String(initialOrder.orderDate).slice(0, 10) : getTodayString()
@@ -118,16 +121,13 @@ export default function PurchaseOrderform({ navigation, route }) {
   const [lines, setLines] = useState(
     initialOrder?.lines && initialOrder.lines.length > 0
       ? initialOrder.lines.map((l, idx) => {
-          const rate = l.tax ? (Number(l.tax.amount) || 0) / 100 : 0;
           return {
             id: l.id || `line-${idx}`,
             productId: l.productId,
             productName: l.product?.name || l.name || 'Item',
             quantity: Number(l.quantity || 1),
             unitPrice: Number(l.unitPrice || 0),
-            taxId: l.taxId || l.tax?.id || null,
-            taxRate: rate,
-            taxName: l.tax?.name || (l.tax?.amount ? `${l.tax.amount}%` : null),
+            ...lineTaxesFromServer(l),
           };
         })
       : [
@@ -137,9 +137,7 @@ export default function PurchaseOrderform({ navigation, route }) {
             productName: '',
             quantity: 1,
             unitPrice: 0,
-            taxId: null,
-            taxRate: 0,
-            taxName: null,
+            ...lineTaxState([]),
           },
         ]
   );
@@ -210,13 +208,6 @@ export default function PurchaseOrderform({ navigation, route }) {
                 // address: res.warehouse.address || 'No address provided',
               });
             }
-            if (res.division) {
-              setDivision({
-                value: res.division.id,
-                label: res.division.code ? `${res.division.name} (${res.division.code})` : res.division.name,
-                record: res.division,
-              });
-            }
             if (res.currency) setCurrency(res.currency);
             if (res.orderDate) setOrderDate(String(res.orderDate).slice(0, 10));
             if (res.deliveryDate) setDeliveryDate(String(res.deliveryDate).slice(0, 10));
@@ -224,16 +215,13 @@ export default function PurchaseOrderform({ navigation, route }) {
             if (res.lines && res.lines.length > 0) {
               setLines(
                 res.lines.map((l, idx) => {
-                  const rate = l.tax ? (Number(l.tax.amount) || 0) / 100 : 0;
                   return {
                     id: l.id || `line-${idx}`,
                     productId: l.productId,
                     productName: l.product?.name || l.description || 'Item',
                     quantity: Number(l.quantity || 1),
                     unitPrice: Number(l.unitPrice || 0),
-                    taxId: l.taxId || l.tax?.id || null,
-                    taxRate: rate,
-                    taxName: l.tax?.name || (l.tax?.amount ? `${l.tax.amount}%` : null),
+                    ...lineTaxesFromServer(l),
                   };
                 })
               );
@@ -261,9 +249,7 @@ export default function PurchaseOrderform({ navigation, route }) {
     for (const l of lines) {
       const lineSub = (Number(l.quantity) || 0) * (Number(l.unitPrice) || 0);
       untaxed += lineSub;
-      if (l.taxRate) {
-        tax += lineSub * Number(l.taxRate);
-      }
+      tax += previewLineTax(l, lineSub, l.quantity);
     }
     const total = untaxed + tax;
     return { untaxed, tax, total };
@@ -279,6 +265,8 @@ export default function PurchaseOrderform({ navigation, route }) {
         record: rec,
       });
       if (rec?.currency) setCurrency(rec.currency);
+      // Odoo: the vendor's state decides CGST+SGST vs IGST (and no GST without GSTIN).
+      if (item.value !== vendor?.value) refreshLineTaxes(item.value);
     } else if (pickerModal.field === 'warehouse') {
       const rec = item.record;
 
@@ -288,8 +276,6 @@ export default function PurchaseOrderform({ navigation, route }) {
         address: formatVendorAddress(rec),
         record: rec,
       });
-    } else if (pickerModal.field === 'division') {
-      setDivision(item);
     } else if (pickerModal.field === 'currency') {
       setCurrency(item.value);
     } else if (pickerModal.field === 'product') {
@@ -307,25 +293,37 @@ export default function PurchaseOrderform({ navigation, route }) {
             : l
         )
       );
+      // HSN taxes in force on the order date that fit the vendor (Odoo _get_inv_taxes1).
+      if (item.value) loadLineTaxes(pickerModal.lineId, item.value, vendor?.value);
     } else if (pickerModal.field === 'lineTax') {
-      const rec = item.record;
-      const amount = Number(rec?.amount) || 0;
-      const rate = rec?.amountType === 'percent' || !rec?.amountType ? amount / 100 : 0;
-      const taxLabel = rec?.name || `${amount}%`;
-      setLines(prev =>
-        prev.map(l =>
-          l.id === pickerModal.lineId
-            ? {
-                ...l,
-                taxId: item.value,
-                taxRate: rate,
-                taxName: taxLabel,
-              }
-            : l
-        )
-      );
+      // Several taxes per line: picking a tax adds it, picking it again removes it.
+      const rec = item.record || { id: item.value, name: item.label };
+      setLines(prev => prev.map(l => (l.id === pickerModal.lineId ? toggleLineTax(l, rec) : l)));
     }
     setPickerModal(p => ({ ...p, visible: false }));
+  };
+
+  const loadLineTaxes = (lineId, productId, vendorId) => {
+    productTaxesApi
+      .get(productId, orderDate, vendorId)
+      .then(res => {
+        // Missing IGST / CGST+SGST tax for this vendor's state (not the "no GSTIN" info).
+        if (res?.purchaseNote && /^No /.test(res.purchaseNote)) Alert.alert('GST', res.purchaseNote);
+        setLines(prev =>
+          prev.map(l =>
+            l.id === lineId && l.productId === productId
+              ? { ...l, ...lineTaxState(res?.purchaseTaxes || []) }
+              : l,
+          ),
+        );
+      })
+      .catch(() => {});
+  };
+
+  const refreshLineTaxes = vendorId => {
+    lines.forEach(l => {
+      if (l.productId) loadLineTaxes(l.id, l.productId, vendorId);
+    });
   };
 
   const handleClearLineTax = lineId => {
@@ -334,9 +332,7 @@ export default function PurchaseOrderform({ navigation, route }) {
         l.id === lineId
           ? {
               ...l,
-              taxId: null,
-              taxRate: 0,
-              taxName: null,
+              ...lineTaxState([]),
             }
           : l
       )
@@ -352,9 +348,7 @@ export default function PurchaseOrderform({ navigation, route }) {
         productName: '',
         quantity: 1,
         unitPrice: 0,
-        taxId: null,
-        taxRate: 0,
-        taxName: null,
+        ...lineTaxState([]),
       },
     ]);
   };
@@ -372,10 +366,32 @@ export default function PurchaseOrderform({ navigation, route }) {
       prev.map(l => {
         if (l.id === id) {
           const qty = Math.max(1, (Number(l.quantity) || 1) + delta);
-          return { ...l, quantity: qty };
+          return { ...l, quantity: Math.round(qty * 10000) / 10000 };
         }
         return l;
       })
+    );
+  };
+
+  // Typed quantity: digits and one decimal point (e.g. 2.5 kg). Kept as text while
+  // typing so "2." or an empty box don't jump; fixed up when the box loses focus.
+  const handleTypeLineQty = (id, text) => {
+    let cleaned = String(text).replace(',', '.').replace(/[^0-9.]/g, '');
+    const dot = cleaned.indexOf('.');
+    if (dot !== -1) {
+      cleaned = cleaned.slice(0, dot + 1) + cleaned.slice(dot + 1).replace(/\./g, '').slice(0, 4);
+    }
+    setLines(prev => prev.map(l => (l.id === id ? { ...l, quantity: cleaned } : l)));
+  };
+
+  const handleBlurLineQty = id => {
+    setLines(prev =>
+      prev.map(l => {
+        if (l.id !== id) return l;
+        const n = Number(l.quantity);
+        // Empty or 0 is not a valid order quantity: fall back to 1, like the − button.
+        return { ...l, quantity: Number.isFinite(n) && n > 0 ? n : 1 };
+      }),
     );
   };
 
@@ -396,10 +412,6 @@ export default function PurchaseOrderform({ navigation, route }) {
       Alert.alert('Validation Error', 'Please select a Receiving Warehouse.');
       return;
     }
-    if (!division?.value) {
-      Alert.alert('Validation Error', 'Please select a Division.');
-      return;
-    }
     const hasEmptyProduct = lines.some(l => !l.productId && !l.productName);
     if (hasEmptyProduct) {
       Alert.alert('Validation Error', 'Please select a Product for each order line.');
@@ -410,16 +422,15 @@ export default function PurchaseOrderform({ navigation, route }) {
       type: orderType,
       vendorId: vendor.value,
       warehouseId: warehouse.value,
-      divisionId: division.value,
       currency,
       orderDate: new Date(orderDate).toISOString(),
       deliveryDate: new Date(deliveryDate).toISOString(),
       notes,
       lines: lines.map(l => ({
         productId: l.productId || l.id,
-        quantity: Number(l.quantity),
+        quantity: Number(l.quantity) || 1, // an empty box still being edited counts as 1
         unitPrice: Number(l.unitPrice),
-        taxId: l.taxId || undefined,
+        ...lineTaxPayload(l),
       })),
     };
 
@@ -722,7 +733,7 @@ export default function PurchaseOrderform({ navigation, route }) {
           </Text>
         </View>
 
-        {/* 2. CORE DETAILS: Vendor, Warehouse, Division */}
+        {/* 2. CORE DETAILS: Vendor, Warehouse */}
         <View style={[styles.card, shadows.sm]}>
           <Text style={styles.cardSectionTitle}>PROCUREMENT PARTNERS & LOCATIONS</Text>
 
@@ -776,24 +787,6 @@ export default function PurchaseOrderform({ navigation, route }) {
               <Text style={styles.addressBoxContent}>{warehouse.address}</Text>
             </View>
           )}
-
-          {/* Division */}
-          <Text style={[styles.inputLabel, { marginTop: spacing.md }]}>Division *</Text>
-          <TouchableOpacity
-            style={styles.pickerTrigger}
-            onPress={() =>
-              setPickerModal({
-                visible: true,
-                title: 'Select Division',
-                relation: 'divisions',
-                field: 'division',
-              })
-            }>
-            <Text style={division ? styles.pickerTriggerText : styles.pickerPlaceholder}>
-              {division ? division.label : 'Select Division...'}
-            </Text>
-            <Text style={styles.triggerChevron}>⌄</Text>
-          </TouchableOpacity>
 
         </View>
 
@@ -856,7 +849,7 @@ export default function PurchaseOrderform({ navigation, route }) {
 
           {lines.map((l, index) => {
             const lineSubtotal = (Number(l.quantity) || 0) * (Number(l.unitPrice) || 0);
-            const lineTaxAmount = lineSubtotal * (Number(l.taxRate) || 0);
+            const lineTaxAmount = previewLineTax(l, lineSubtotal, l.quantity);
             return (
               <View key={l.id} style={styles.lineCard}>
                 <View style={styles.lineTop}>
@@ -903,7 +896,16 @@ export default function PurchaseOrderform({ navigation, route }) {
                         onPress={() => handleUpdateLineQty(l.id, -1)}>
                         <Text style={styles.stepBtnText}>−</Text>
                       </TouchableOpacity>
-                      <Text style={styles.qtyVal}>{l.quantity}</Text>
+                      <TextInput
+                        style={styles.qtyInput}
+                        keyboardType="decimal-pad"
+                        value={String(l.quantity ?? '')}
+                        onChangeText={val => handleTypeLineQty(l.id, val)}
+                        onBlur={() => handleBlurLineQty(l.id)}
+                        selectTextOnFocus
+                        maxLength={10}
+                        accessibilityLabel="Quantity"
+                      />
                       <TouchableOpacity
                         style={styles.stepBtn}
                         onPress={() => handleUpdateLineQty(l.id, 1)}>
@@ -950,7 +952,7 @@ export default function PurchaseOrderform({ navigation, route }) {
                           })
                         }>
                         <Text style={styles.selectedTaxText}>
-                          🧾 {l.taxName} ({(Number(l.taxRate || 0) * 100).toFixed(0)}%)
+                          🧾 {lineTaxLabel(l)}  ＋ add / remove
                         </Text>
                         <Text style={styles.selectedTaxSub}>
                           +{currency} {lineTaxAmount.toFixed(2)}
@@ -976,7 +978,7 @@ export default function PurchaseOrderform({ navigation, route }) {
                           params: { typeTaxUse: 'purchase' },
                         })
                       }>
-                      <Text style={styles.taxSelectBtnText}>+ Select Tax (None)</Text>
+                      <Text style={styles.taxSelectBtnText}>+ Select Taxes (None)</Text>
                     </TouchableOpacity>
                   )}
                 </View>
@@ -1444,6 +1446,16 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: '700',
     paddingHorizontal: 6,
+    color: colors.text,
+  },
+  qtyInput: {
+    minWidth: 36,
+    maxWidth: 64,
+    paddingVertical: 4,
+    paddingHorizontal: 4,
+    textAlign: 'center',
+    fontSize: 12,
+    fontWeight: '700',
     color: colors.text,
   },
   priceControl: {

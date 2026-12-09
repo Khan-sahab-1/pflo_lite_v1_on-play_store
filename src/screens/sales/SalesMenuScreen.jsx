@@ -21,6 +21,14 @@ const OPERATIONS_MENU = [
     subtitle: 'Client invoices, payments & balances',
     screen: navigationScreen.CUSTOMER_INVOICES,
   },
+  // {
+  //   key: 'credit-notes',
+  //   icon: '↩️',
+  //   title: 'Credit Notes',
+  //   subtitle: 'Customer refunds against invoices (draft, confirm, validate)',
+  //   screen: navigationScreen.CUSTOMER_INVOICES,
+  //   params: { mode: 'credit' },
+  // },
 ];
 
 const DEFAULT_SALES_MODULES = [

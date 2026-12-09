@@ -21,6 +21,34 @@ const OPERATIONS_MENU = [
     subtitle: 'Manage supplier bills, payments & payable ledger',
     screen: navigationScreen.VENDORS_BILLS,
   },
+  {
+    key: 'journal-entries',
+    icon: '📒',
+    title: 'Journal Entries',
+    subtitle: 'Manual debit/credit entries, adjustments & reversals',
+    screen: navigationScreen.JOURNAL_ENTRIES,
+  },
+  {
+    key: 'tally-export',
+    icon: '📤',
+    title: 'Tally Export',
+    subtitle: 'Send units, stock groups & stock items to Tally (XML)',
+    screen: navigationScreen.TALLY_EXPORT,
+  },
+  // {
+  //   key: 'gst-report',
+  //   icon: '📊',
+  //   title: 'GST Report',
+  //   subtitle: 'GSTR-1 sections, HSN summary, ITC & net GST payable',
+  //   screen: navigationScreen.GST_REPORT,
+  // },
+  // {
+  //   key: 'gst-settings',
+  //   icon: '⚙️',
+  //   title: 'GST Settings',
+  //   subtitle: 'Company state & GSTIN, e-way bill limits, LUT',
+  //   screen: navigationScreen.GST_SETTINGS,
+  // },
 ];
 
 const DEFAULT_ACCOUNTING_MODULES = [
@@ -29,6 +57,12 @@ const DEFAULT_ACCOUNTING_MODULES = [
     title: 'Bank Accounts',
     icon: '🏦',
     subtitle: 'Account number, short code & manual tick',
+  },
+  {
+    key: 'account-journals',
+    title: 'Journals',
+    icon: '📒',
+    subtitle: 'Sale, Purchase, Returns, Cash, Bank & Payment journals',
   },
   {
     key: 'account-accounts',

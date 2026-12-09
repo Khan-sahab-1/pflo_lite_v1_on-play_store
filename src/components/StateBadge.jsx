@@ -21,11 +21,31 @@ const STATE_STYLES = {
     fg: colors.primary,
     label: 'Purchase Order',
   },
+  // Credit note confirmed (Receipt At Gate created), waiting for Validate.
+  confirm: {
+    bg: colors.amberSoft,
+    dot: colors.amber,
+    fg: colors.amberText,
+    label: 'Confirm',
+  },
   confirmed: {
     bg: colors.amberSoft,
     dot: colors.amber,
     fg: colors.amberText,
     label: 'Confirmed',
+  },
+  // Stock transfers / moves (Odoo): reserved and ready to validate.
+  assigned: {
+    bg: '#E7F9F2',
+    dot: '#00B894',
+    fg: '#057A60',
+    label: 'Ready',
+  },
+  partially_available: {
+    bg: colors.amberSoft,
+    dot: colors.amber,
+    fg: colors.amberText,
+    label: 'Partially Available',
   },
   to_approve: {
     bg: '#FFF8E6',

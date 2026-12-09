@@ -16,4 +16,11 @@ export const navigationScreen = {
   CUSTOMER_INVOICES: 'CustomerInvoices',
   CUSTOMER_INVOICE_DETAIL: 'CustomerInvoiceDetail',
   VOUCHER: 'VoucherScreen',
+  JOURNAL_ENTRIES: 'JournalEntries',
+  JOURNAL_ENTRY_FORM: 'JournalEntryForm',
+  JOURNAL_ENTRY_DETAIL: 'JournalEntryDetail',
+  TALLY_EXPORT: 'TallyExport',
+  TALLY_EXPORT_HISTORY: 'TallyExportHistory',
+  GST_SETTINGS: 'GstSettings',
+  GST_REPORT: 'GstReport',
 };

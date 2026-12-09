@@ -49,6 +49,16 @@ export const stockPickingsApi = {
     const { data } = await client.patch(`/stock-pickings/${id}/validate`);
     return data;
   },
+  /** Odoo "Check Availability": reserve whatever stock is now available. */
+  checkAvailability: async id => {
+    const { data } = await client.patch(`/stock-pickings/${id}/check-availability`);
+    return data;
+  },
+  /** Odoo "Unreserve": give the reserved stock back. */
+  unreserve: async id => {
+    const { data } = await client.patch(`/stock-pickings/${id}/unreserve`);
+    return data;
+  },
   cancel: async id => {
     const { data } = await client.patch(`/stock-pickings/${id}/cancel`);
     return data;

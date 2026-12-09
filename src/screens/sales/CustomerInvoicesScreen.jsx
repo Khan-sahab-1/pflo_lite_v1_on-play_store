@@ -9,7 +9,7 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
-import { useNavigation } from '@react-navigation/native';
+import { useNavigation, useRoute } from '@react-navigation/native';
 import ScreenContainer from '../../components/ScreenContainer';
 import StateBadge from '../../components/StateBadge';
 import { customerInvoicesApi } from '../../api/sales';
@@ -17,7 +17,7 @@ import { navigationScreen } from '../../navigation/navigationScreen/navigationSc
 import { colors, radius, spacing, shadows, typography } from '../../theme/theme';
 import { formatDate } from '../../utils/dateUtils';
 
-const TABS = [
+const BILL_TABS = [
   { key: 'all', label: 'All Bills' },
   { key: 'draft', label: 'Draft' },
   { key: 'open', label: 'Open' },
@@ -25,8 +25,34 @@ const TABS = [
   { key: 'cancelled', label: 'Cancelled' },
 ];
 
+/** Credit note states (Odoo): Draft -> Confirm (Product Wise) -> Posted. */
+const CREDIT_TABS = [
+  { key: 'all', label: 'All Credit Notes' },
+  { key: 'draft', label: 'Draft' },
+  { key: 'confirm', label: 'Confirm' },
+  { key: 'open', label: 'Posted' },
+  { key: 'cancelled', label: 'Cancelled' },
+];
+
+/** Customer Bills and Credit Notes share this screen. */
+const MODES = [
+  { key: 'bills', label: '🧾 Customer Bills' },
+  { key: 'credit', label: '↩ Credit Notes' },
+];
+
+const isCreditNote = inv =>
+  inv.moveType === 'out_refund' || /^(RINV|CN)\//.test(String(inv.invoiceNumber || ''));
+
 export default function CustomerInvoicesScreen() {
   const navigation = useNavigation();
+  const route = useRoute();
+  const [mode, setMode] = useState(route?.params?.mode === 'credit' ? 'credit' : 'bills');
+  const isCreditMode = mode === 'credit';
+  const TABS = isCreditMode ? CREDIT_TABS : BILL_TABS;
+
+  useEffect(() => {
+    navigation.setOptions({ title: isCreditMode ? 'Credit Notes' : 'Customer Bills' });
+  }, [navigation, isCreditMode]);
 
   const [invoices, setInvoices] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -70,8 +96,10 @@ export default function CustomerInvoicesScreen() {
     let totalResidual = 0;
     let paidCount = 0;
     let openCount = 0;
+    let toValidate = 0;
 
     invoices.forEach(inv => {
+      if (isCreditNote(inv) !== isCreditMode) return;
       const total = Number(inv.amountTotal || 0);
       const residual = Number(inv.residualAmount ?? inv.amountTotal ?? 0);
       const state = inv.state?.toLowerCase();
@@ -83,18 +111,23 @@ export default function CustomerInvoicesScreen() {
           openCount += 1;
         } else if (state === 'paid') {
           paidCount += 1;
+        } else if (state === 'draft' || state === 'confirm') {
+          toValidate += 1;
         }
       }
     });
 
-    return { totalInvoiced, totalResidual, paidCount, openCount };
-  }, [invoices]);
+    return { totalInvoiced, totalResidual, paidCount, openCount, toValidate };
+  }, [invoices, isCreditMode]);
 
   // Filter & Search
   const filteredInvoices = useMemo(() => {
     return invoices.filter(inv => {
+      // Customer Bills vs Credit Notes
+      if (isCreditNote(inv) !== isCreditMode) return false;
       const st = inv.state?.toLowerCase() || 'draft';
       if (activeTab === 'draft' && st !== 'draft') return false;
+      if (activeTab === 'confirm' && st !== 'confirm') return false;
       if (activeTab === 'open' && st !== 'open' && st !== 'posted') return false;
       if (activeTab === 'paid' && st !== 'paid') return false;
       if (activeTab === 'cancelled' && st !== 'cancelled') return false;
@@ -104,20 +137,18 @@ export default function CustomerInvoicesScreen() {
         const num = (inv.invoiceNumber || (inv.state === 'draft' ? 'draft' : '')).toLowerCase();
         const cName = (inv.customerName || inv.customer?.name || '').toLowerCase();
         const deliverTo = (inv.deliveryAddress || '').toLowerCase();
-        const divName = (inv.division?.name || '').toLowerCase();
         const soRef = (inv.sourceDocument || '').toLowerCase();
         return (
           num.includes(q) ||
           cName.includes(q) ||
           deliverTo.includes(q) ||
-          divName.includes(q) ||
           soRef.includes(q)
         );
       }
 
       return true;
     });
-  }, [invoices, activeTab, searchQuery]);
+  }, [invoices, activeTab, searchQuery, isCreditMode]);
 
   const renderListItem = ({ item }) => {
     const invState = item.state || 'draft';
@@ -129,10 +160,13 @@ export default function CustomerInvoicesScreen() {
       ? formatDate(item.createdAt)
       : '';
 
+    const cn = isCreditNote(item);
     const displayName =
       invState === 'draft' && (!item.invoiceNumber || item.invoiceNumber.startsWith('DRAFT'))
-        ? 'Draft Bill'
-        : item.invoiceNumber || 'Customer Bill';
+        ? cn
+          ? 'Draft Credit Note'
+          : 'Draft Bill'
+        : item.invoiceNumber || (cn ? 'Credit Note' : 'Customer Bill');
     const customerName = item.customerName || item.customer?.name || 'Customer';
 
     return (
@@ -153,7 +187,9 @@ export default function CustomerInvoicesScreen() {
             <Text style={styles.listBillNumber}>{displayName}</Text>
             {item.sourceDocument ? (
               <View style={styles.listSoBadge}>
-                <Text style={styles.listSoBadgeText}>SO: {item.sourceDocument}</Text>
+                <Text style={styles.listSoBadgeText}>
+                  {cn ? 'Against' : 'SO'}: {item.sourceDocument}
+                </Text>
               </View>
             ) : null}
           </View>
@@ -168,16 +204,15 @@ export default function CustomerInvoicesScreen() {
             </Text>
             <Text style={styles.listMetaText} numberOfLines={1}>
               📅 {dateStr || 'Today'}{item.dueDate ? ` · Due: ${formatDate(item.dueDate)}` : ''}
-              {item.division?.name ? ` · 🏭 ${item.division.name}` : ''}
             </Text>
           </View>
 
           <View style={styles.listAmountCol}>
-            <Text style={styles.listAmountLabel}>Grand Total</Text>
+            <Text style={styles.listAmountLabel}>{cn ? 'Credit Total' : 'Grand Total'}</Text>
             <Text style={styles.listAmountValue}>
               {item.currency || 'INR'} {total.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
             </Text>
-            {invState !== 'draft' && (
+            {invState !== 'draft' && !cn && (
               <Text
                 style={[
                   styles.listResidualText,
@@ -191,7 +226,17 @@ export default function CustomerInvoicesScreen() {
 
         {/* Bottom Quick Action Strip */}
         <View style={styles.listActionStrip}>
-          {invState === 'draft' ? (
+          {cn ? (
+            <Text style={invState === 'draft' || invState === 'confirm' ? styles.listActionDraft : styles.listActionPaid}>
+              {invState === 'draft'
+                ? `✏️ Draft Credit Note${item.creditNoteType === 'value_wise' ? ' · Value Wise' : item.creditNoteType === 'product_wise' ? ' · Product Wise' : ''} (Tap to edit / confirm) ›`
+                : invState === 'confirm'
+                ? '🚚 Confirmed · Receipt At Gate created (Tap to validate) ›'
+                : invState === 'cancelled'
+                ? '✕ Cancelled ›'
+                : '✓ Posted · View Credit Note & Voucher ›'}
+            </Text>
+          ) : invState === 'draft' ? (
             <Text style={styles.listActionDraft}>✏️ Draft Bill (Tap to validate / edit quantities) ›</Text>
           ) : invState === 'paid' ? (
             <Text style={styles.listActionPaid}>✓ Paid & Reconciled · View Ledger Voucher ›</Text>
@@ -213,10 +258,13 @@ export default function CustomerInvoicesScreen() {
       ? formatDate(item.createdAt)
       : '';
 
+    const cn = isCreditNote(item);
     const displayName =
       invState === 'draft' && (!item.invoiceNumber || item.invoiceNumber.startsWith('DRAFT'))
-        ? 'Draft Bill'
-        : item.invoiceNumber || 'Customer Bill';
+        ? cn
+          ? 'Draft Credit Note'
+          : 'Draft Bill'
+        : item.invoiceNumber || (cn ? 'Credit Note' : 'Customer Bill');
 
     return (
       <TouchableOpacity
@@ -267,16 +315,13 @@ export default function CustomerInvoicesScreen() {
           </View>
         )}
 
-        {/* Extra info: Division & Source SO */}
+        {/* Extra info: Source SO */}
         <View style={styles.metaRow}>
           {item.sourceDocument ? (
             <View style={styles.tag}>
-              <Text style={styles.tagText}>SO: {item.sourceDocument}</Text>
-            </View>
-          ) : null}
-          {item.division?.name ? (
-            <View style={[styles.tag, { backgroundColor: '#EFF6FF' }]}>
-              <Text style={[styles.tagText, { color: '#1D4ED8' }]}>🏭 {item.division.name}</Text>
+              <Text style={styles.tagText}>
+                {cn ? 'Against' : 'SO'}: {item.sourceDocument}
+              </Text>
             </View>
           ) : null}
         </View>
@@ -287,7 +332,7 @@ export default function CustomerInvoicesScreen() {
         {/* Financial Footer */}
         <View style={styles.cardFooter}>
           <View>
-            <Text style={styles.amountLabel}>Total Invoiced</Text>
+            <Text style={styles.amountLabel}>{cn ? 'Credit Total' : 'Total Invoiced'}</Text>
             <Text style={styles.amountTotal}>
               {item.currency || 'INR'} {total.toFixed(2)}
             </Text>
@@ -307,7 +352,9 @@ export default function CustomerInvoicesScreen() {
 
         {/* View Details Action Link */}
         <View style={styles.actionRow}>
-          <Text style={styles.actionText}>View Bill & Double-Entry Ledger →</Text>
+          <Text style={styles.actionText}>
+            {cn ? 'View Credit Note & Ledger →' : 'View Bill & Double-Entry Ledger →'}
+          </Text>
         </View>
       </TouchableOpacity>
     );
@@ -317,39 +364,74 @@ export default function CustomerInvoicesScreen() {
     <ScreenContainer>
       {/* Search Header */}
       <View style={styles.topHeader}>
-        <View style={styles.searchBar}>
-          <Text style={styles.searchIcon}>🔍</Text>
-          <TextInput
-            style={styles.searchInput}
-            placeholder="Search by Bill #, Customer, or SO..."
-            placeholderTextColor={colors.textMuted}
-            value={searchQuery}
-            onChangeText={setSearchQuery}
-          />
-          {searchQuery.length > 0 && (
-            <TouchableOpacity onPress={() => setSearchQuery('')}>
-              <Text style={styles.clearIcon}>✕</Text>
+        <View style={styles.searchRow}>
+          <View style={[styles.searchBar, { flex: 1 }]}>
+            <Text style={styles.searchIcon}>🔍</Text>
+            <TextInput
+              style={styles.searchInput}
+              placeholder="Search by Bill #, Customer, or SO..."
+              placeholderTextColor={colors.textMuted}
+              value={searchQuery}
+              onChangeText={setSearchQuery}
+            />
+            {searchQuery.length > 0 && (
+              <TouchableOpacity onPress={() => setSearchQuery('')}>
+                <Text style={styles.clearIcon}>✕</Text>
+              </TouchableOpacity>
+            )}
+          </View>
+          {!isCreditMode && (
+            <TouchableOpacity
+              style={styles.directCreateBtn}
+              activeOpacity={0.85}
+              onPress={() =>
+                navigation.navigate(navigationScreen.CUSTOMER_INVOICE_DETAIL, {
+                  isNew: true,
+                })
+              }>
+              <Text style={styles.directCreateBtnText}>+ Create Invoice</Text>
             </TouchableOpacity>
           )}
+        </View>
+
+        {/* Customer Bills | Credit Notes */}
+        <View style={styles.modeSwitch}>
+          {MODES.map(m => {
+            const on = mode === m.key;
+            return (
+              <TouchableOpacity
+                key={m.key}
+                style={[styles.modeItem, on && styles.modeItemActive]}
+                activeOpacity={0.8}
+                onPress={() => {
+                  setMode(m.key);
+                  setActiveTab('all');
+                }}>
+                <Text style={[styles.modeText, on && styles.modeTextActive]}>{m.label}</Text>
+              </TouchableOpacity>
+            );
+          })}
         </View>
 
         {/* KPI Summary Cards */}
         <View style={styles.kpiContainer}>
           <View style={[styles.kpiCard, styles.kpiCardBlue]}>
-            <Text style={styles.kpiTitle}>TOTAL INVOICED</Text>
+            <Text style={styles.kpiTitle}>{isCreditMode ? 'TOTAL CREDITED' : 'TOTAL INVOICED'}</Text>
             <Text style={styles.kpiValue}>₹{kpis.totalInvoiced.toLocaleString('en-IN')}</Text>
           </View>
 
           <View style={[styles.kpiCard, styles.kpiCardOrange]}>
-            <Text style={styles.kpiTitle}>OUTSTANDING DUE</Text>
+            <Text style={styles.kpiTitle}>{isCreditMode ? 'TO VALIDATE' : 'OUTSTANDING DUE'}</Text>
             <Text style={[styles.kpiValue, { color: '#C2410C' }]}>
-              ₹{kpis.totalResidual.toLocaleString('en-IN')}
+              {isCreditMode ? kpis.toValidate : `₹${kpis.totalResidual.toLocaleString('en-IN')}`}
             </Text>
           </View>
 
           <View style={[styles.kpiCard, styles.kpiCardGreen]}>
-            <Text style={styles.kpiTitle}>PAID BILLS</Text>
-            <Text style={[styles.kpiValue, { color: '#15803D' }]}>{kpis.paidCount}</Text>
+            <Text style={styles.kpiTitle}>{isCreditMode ? 'POSTED' : 'PAID BILLS'}</Text>
+            <Text style={[styles.kpiValue, { color: '#15803D' }]}>
+              {isCreditMode ? kpis.openCount + kpis.paidCount : kpis.paidCount}
+            </Text>
           </View>
         </View>
 
@@ -374,7 +456,14 @@ export default function CustomerInvoicesScreen() {
       {/* View Mode Toggle Row */}
       <View style={styles.viewToggleRow}>
         <Text style={styles.viewCountText}>
-          {filteredInvoices.length} {filteredInvoices.length === 1 ? 'Customer Bill' : 'Customer Bills'}
+          {filteredInvoices.length}{' '}
+          {isCreditMode
+            ? filteredInvoices.length === 1
+              ? 'Credit Note'
+              : 'Credit Notes'
+            : filteredInvoices.length === 1
+            ? 'Customer Bill'
+            : 'Customer Bills'}
         </Text>
         <View style={styles.toggleButtonGroup}>
           <TouchableOpacity
@@ -408,7 +497,7 @@ export default function CustomerInvoicesScreen() {
       {loading ? (
         <View style={styles.centerContainer}>
           <ActivityIndicator size="large" color={colors.primary} />
-          <Text style={styles.loadingText}>Loading Customer Bills...</Text>
+          <Text style={styles.loadingText}>{isCreditMode ? 'Loading Credit Notes...' : 'Loading Customer Bills...'}</Text>
         </View>
       ) : (
         <FlatList
@@ -426,13 +515,27 @@ export default function CustomerInvoicesScreen() {
           }
           ListEmptyComponent={
             <View style={styles.emptyContainer}>
-              <Text style={styles.emptyIcon}>🧾</Text>
-              <Text style={styles.emptyTitle}>No Customer Bills Found</Text>
+              <Text style={styles.emptyIcon}>{isCreditMode ? '↩' : '🧾'}</Text>
+              <Text style={styles.emptyTitle}>{isCreditMode ? 'No Credit Notes Found' : 'No Customer Bills Found'}</Text>
               <Text style={styles.emptySubtitle}>
                 {searchQuery
-                  ? 'No bills match your search criteria.'
-                  : 'Customer bills are automatically created when a Sales Order is approved.'}
+                  ? 'No documents match your search criteria.'
+                  : isCreditMode
+                  ? 'Open a validated customer bill and tap "Add Credit Note" to create one.'
+                  : 'Create a customer invoice directly, or approve a Sales Order.'}
               </Text>
+              {!isCreditMode && !searchQuery && (
+                <TouchableOpacity
+                  style={styles.emptyDirectBtn}
+                  activeOpacity={0.85}
+                  onPress={() =>
+                    navigation.navigate(navigationScreen.CUSTOMER_INVOICE_DETAIL, {
+                      isNew: true,
+                    })
+                  }>
+                  <Text style={styles.emptyDirectBtnText}>+ Create Invoice</Text>
+                </TouchableOpacity>
+              )}
             </View>
           }
         />
@@ -449,6 +552,35 @@ const styles = StyleSheet.create({
     paddingBottom: spacing.xs,
     borderBottomWidth: 1,
     borderBottomColor: colors.border,
+  },
+  searchRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.xs,
+  },
+  directCreateBtn: {
+    backgroundColor: colors.primary,
+    paddingHorizontal: 12,
+    height: 42,
+    borderRadius: radius.sm,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  directCreateBtnText: {
+    color: colors.textInverted,
+    fontSize: 12,
+    fontWeight: '800',
+  },
+  emptyDirectBtn: {
+    marginTop: spacing.md,
+    backgroundColor: colors.primary,
+    paddingHorizontal: spacing.lg,
+    paddingVertical: 10,
+    borderRadius: radius.md,
+  },
+  emptyDirectBtnText: {
+    color: colors.textInverted,
+    ...typography.bodyBold,
   },
   searchBar: {
     flexDirection: 'row',
@@ -475,6 +607,19 @@ const styles = StyleSheet.create({
     color: colors.textMuted,
     padding: spacing.xs,
   },
+  modeSwitch: {
+    flexDirection: 'row',
+    backgroundColor: colors.surfaceSubtle,
+    borderRadius: radius.md,
+    padding: 3,
+    marginTop: spacing.sm,
+    borderWidth: 1,
+    borderColor: colors.border,
+  },
+  modeItem: { flex: 1, alignItems: 'center', paddingVertical: 8, borderRadius: radius.sm },
+  modeItemActive: { backgroundColor: colors.surface, ...shadows.sm },
+  modeText: { fontSize: 13, fontWeight: '700', color: colors.textMuted },
+  modeTextActive: { color: colors.text },
   kpiContainer: {
     flexDirection: 'row',
     gap: spacing.xs,

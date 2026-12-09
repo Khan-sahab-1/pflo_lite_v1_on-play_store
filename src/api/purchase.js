@@ -64,6 +64,11 @@ export const vendorBillsApi = {
     return data;
   },
 
+  create: async (payload) => {
+    const { data } = await client.post('/vendor-bills', payload);
+    return data;
+  },
+
   update: async (id, payload) => {
     const { data } = await client.patch(`/vendor-bills/${id}`, payload);
     return data;
@@ -79,8 +84,30 @@ export const vendorBillsApi = {
     return data;
   },
 
-  cancel: async (id) => {
-    const { data } = await client.patch(`/vendor-bills/${id}/cancel`);
+  /** "Cancel Invoice": reason is required, remarks optional. */
+  cancel: async (id, { reason, remarks } = {}) => {
+    const { data } = await client.patch(`/vendor-bills/${id}/cancel`, { reason, remarks });
+    return data;
+  },
+
+  /** Debit note Confirm (Product Wise): creates the Dispatch (Purchase Return). */
+  confirmDebitNote: async id => {
+    const { data } = await client.patch(`/vendor-bills/${id}/confirm`);
+    return data;
+  },
+
+  /** Reset to Draft (only for a cancelled bill). */
+  resetToDraft: async id => {
+    const { data } = await client.patch(`/vendor-bills/${id}/draft`);
+    return data;
+  },
+
+  /**
+   * Odoo "Add Credit Note" wizard on a bill (Refund Method: Create a draft credit note).
+   * payload: { reason, date }. Returns { debitNote, originalBill }; the debit note is a draft.
+   */
+  createDebitNote: async (id, payload) => {
+    const { data } = await client.post(`/vendor-bills/${id}/debit-note`, payload);
     return data;
   },
 };

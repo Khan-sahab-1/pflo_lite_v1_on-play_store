@@ -104,7 +104,6 @@ export default function VoucherScreen() {
     ? formatDate(move.createdAt)
     : '—';
 
-  const divisionName = bill.division?.name || '—';
   const journalName =
     bill.journal?.name ||
     move?.journal?.name ||
@@ -141,7 +140,7 @@ export default function VoucherScreen() {
 
           <View style={styles.divider} />
 
-          {/* Details Grid: Bill Date, Created On, Division, Journal */}
+          {/* Details Grid: Bill Date, Created On, Journal */}
           <View style={styles.metaGrid}>
             <View style={styles.metaRow}>
               <View style={styles.metaCol}>
@@ -155,10 +154,6 @@ export default function VoucherScreen() {
             </View>
 
             <View style={styles.metaRow}>
-              <View style={styles.metaCol}>
-                <Text style={styles.metaLabel}>Division</Text>
-                <Text style={styles.metaVal}>🏭 {divisionName}</Text>
-              </View>
               <View style={styles.metaCol}>
                 <Text style={styles.metaLabel}>Journal</Text>
                 <Text style={styles.metaVal}>📖 {journalName}</Text>
