@@ -55,12 +55,37 @@ client.interceptors.response.use(
   },
 );
 
-/** Extracts a readable message from an Axios error, falling back to a generic one. */
+// started by jamshed regitration and login fix
+/** Extracts a genuine, readable message from an Axios / server / network error. */
 export const getErrorMessage = error => {
-  const data = error?.response?.data;
-  if (!data) return error?.message || 'Something went wrong';
-  if (Array.isArray(data.message)) return data.message.join('\n');
-  return data.message || 'Something went wrong';
+  if (!error?.response) {
+    if (error?.code === 'ECONNABORTED' || /timeout/i.test(error?.message || '')) {
+      return 'Server connection timed out. Please check your internet or try again.';
+    }
+    return 'Cannot connect to server. Please check your internet or server status.';
+  }
+
+  const status = error.response.status;
+  const data = error.response.data;
+  const rawMsg = Array.isArray(data?.message)
+    ? data.message.join('\n')
+    : typeof data?.message === 'string'
+      ? data.message.trim()
+      : '';
+
+  if (status >= 500) {
+    if (rawMsg && rawMsg.toLowerCase() !== 'internal server error') {
+      return `Server error (${status}): ${rawMsg}`;
+    }
+    return `Server error (${status}). Please try again later or contact support.`;
+  }
+
+  if (rawMsg) return rawMsg;
+  if (typeof data === 'string' && data.trim() && !data.trim().startsWith('<')) {
+    return data.trim();
+  }
+  return error?.message || `Request failed (${status})`;
 };
+// end by jamshed regitration and login fix
 
 export default client;

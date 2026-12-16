@@ -16,6 +16,10 @@ import client, { getErrorMessage } from '../../api/client';
 import { getEntity } from '../../config/entities';
 import ProductStockModal from '../../components/ProductStockModal';
 import ProductImageField from '../../components/ProductImageField';
+// code start by jamshed ali - Odoo Product header thumbnail & Move History modal
+import ProductImage from '../../components/ProductImage';
+import ProductMoveHistoryModal from '../../components/ProductMoveHistoryModal';
+// code end by jamshed ali
 import { productsStockApi } from '../../api/stock';
 import { productImageApi } from '../../api/products';
 import {
@@ -27,25 +31,42 @@ import {
 import { colors, radius, spacing, typography } from '../../theme/theme';
 
 export default function EntityFormScreen({ route, navigation }) {
-  const { entityKey, id } = route.params || {};
+  const { entityKey, id, prefill } = route.params || {};
   const entity = getEntity(entityKey);
   const api = entity ? createCrudApi(entity.endpoint) : null;
   const isEdit = !!id;
 
   const [values, setValues] = useState(() =>
-    entity ? buildInitialValues(entity, null) : {},
+    entity ? { ...buildInitialValues(entity, null), ...(prefill || {}) } : {},
   );
   const [loading, setLoading] = useState(isEdit);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState(null);
   const [stockModalVisible, setStockModalVisible] = useState(false);
   const [onHandQuantity, setOnHandQuantity] = useState(0);
+  // code start by jamshed ali - Odoo Product Move History state & summary
+  const [moveModalVisible, setMoveModalVisible] = useState(false);
+  const [moveModalDirection, setMoveModalDirection] = useState('all');
+  const [moveSummary, setMoveSummary] = useState({
+    totalIncoming: 0,
+    totalOutgoing: 0,
+    pendingIncoming: 0,
+    pendingOutgoing: 0,
+    totalMoves: 0,
+  });
+  // code end by jamshed ali
+  // code start by jamshed ali - Odoo sequence_created lock flag on category edit
+  const [categoryLocked, setCategoryLocked] = useState(false);
+  // code end by jamshed ali
   // Image changes are kept here and applied on Save: null | { asset } | 'remove'
   const [pendingImage, setPendingImage] = useState(null);
   // The saved record's image info ({ id, name, imageUpdatedAt }), for entities with images.
   const [imageRecord, setImageRecord] = useState(null);
   // Odoo-style notebook: entities with `tabs` show their tabbed fields one tab at a time.
   const [activeTab, setActiveTab] = useState(entity?.tabs?.[0]?.key ?? null);
+  useEffect(() => {
+    setActiveTab(entity?.tabs?.[0]?.key ?? null);
+  }, [entityKey, entity]);
   useLayoutEffect(() => {
     if (!entity) return;
     navigation.setOptions({
@@ -72,6 +93,16 @@ export default function EntityFormScreen({ route, navigation }) {
         const initialOnHand = Number(record.onHandQuantity ?? 0);
         initial.onHandQuantity = initialOnHand;
         if (isMounted) {
+          // code start by jamshed ali - store parent Display Code preview & lock flag for categories
+          if (entityKey === 'product-categories' || entityKey === 'product-category') {
+            initial.__parentCategSeqCode = record.parent?.categSeqCode || null;
+            setCategoryLocked(!!record.sequenceCreated);
+          }
+          if (entityKey === 'account-groups' || entityKey === 'account-group') {
+            initial.groupType = record.isPrimary || !record.parentId ? 'primary' : 'sub';
+            initial.parentNoneDisplay = 'None';
+          }
+          // code end by jamshed ali
           setValues(initial);
           setOnHandQuantity(initialOnHand);
         }
@@ -86,6 +117,20 @@ export default function EntityFormScreen({ route, navigation }) {
               setValues(prev => ({ ...prev, onHandQuantity: liveQty }));
             }
           } catch (_) {}
+          // code start by jamshed ali - fetch product incoming/outgoing move summary
+          try {
+            const moveRes = await productsStockApi.getMoveHistory(id);
+            if (isMounted && moveRes?.summary) {
+              setMoveSummary({
+                totalIncoming: Number(moveRes.summary.totalIncoming ?? 0),
+                totalOutgoing: Number(moveRes.summary.totalOutgoing ?? 0),
+                pendingIncoming: Number(moveRes.summary.pendingIncoming ?? 0),
+                pendingOutgoing: Number(moveRes.summary.pendingOutgoing ?? 0),
+                totalMoves: Number(moveRes.summary.totalMoves ?? 0),
+              });
+            }
+          } catch (_) {}
+          // code end by jamshed ali
         }
       } catch (e) {
         if (isMounted) setError(getErrorMessage(e));
@@ -168,31 +213,126 @@ export default function EntityFormScreen({ route, navigation }) {
           }
         }
       }
+      if (name === 'gstin' && val && String(val).trim()) {
+        next.hasGstin = true;
+      }
+      if (name === 'pan' && val && String(val).trim()) {
+        next.hasPan = true;
+      }
+      // code start by jamshed ali - Odoo category_type clears parentId & live Display Code preview
+      if (entityKey === 'product-categories' || entityKey === 'product-category') {
+        if (name === 'categoryType' && prev.categoryType !== val) {
+          next.parentId = null;
+          next.__parentCategSeqCode = null;
+        }
+        if (name === 'parentId' && !val?.id) {
+          next.__parentCategSeqCode = null;
+        }
+        if (['categoryType', 'parentId', 'prefixSequence'].includes(name)) {
+          const cleanPrefix = String(next.prefixSequence || '')
+            .trim()
+            .toUpperCase();
+          if (!cleanPrefix) {
+            next.categSeqCode = null;
+          } else if (next.parentId?.id) {
+            next.categSeqCode = next.__parentCategSeqCode
+              ? `${next.__parentCategSeqCode}/${cleanPrefix}`
+              : cleanPrefix;
+          } else {
+            next.categSeqCode = cleanPrefix;
+          }
+        }
+      }
+      // code end by jamshed ali
+      // code start by jamshed ali - Account Group Type Primary clears parentId to None
+      if (entityKey === 'account-groups' || entityKey === 'account-group') {
+        if (name === 'groupType') {
+          if (val === 'primary') {
+            next.parentId = null;
+          }
+          next.parentNoneDisplay = 'None';
+        }
+      }
+      // code end by jamshed ali
       return next;
     });
   };
 
-  // Auto-fetch default accounting and location relations for Customers & Vendors
+  // Auto-fetch default locations & Odoo Debtors/Creditors accounts for Customers, Vendors & Partners
   useEffect(() => {
     if (isEdit) return;
 
+    const isPartnerEntity = [
+      'partners',
+      'partner',
+      'customers',
+      'customer',
+      'vendors',
+      'vendor',
+    ].includes(entityKey);
     const isCust = entityKey === 'customers' || entityKey === 'customer';
     const isVend = entityKey === 'vendors' || entityKey === 'vendor';
 
-    if (isCust || isVend) {
+    const extractList = res =>
+      res.data?.data ||
+      res.data?.items ||
+      (Array.isArray(res.data) ? res.data : []);
+
+    const pickDefaultAccount = (list, preferredCodes, namePattern) => {
+      const shared = list.filter(a => !a.partnerId);
+      const pool = shared.length ? shared : list;
+      for (const code of preferredCodes) {
+        const match = pool.find(a => a.code === code);
+        if (match) return match;
+      }
+      return pool.find(a => namePattern.test(a.name || '')) || pool[0] || null;
+    };
+
+    if (isPartnerEntity) {
       client
-        .get('/account-accounts', { params: { type: 'receivable', limit: 1 } })
+        .get('/account-accounts', { params: { type: 'receivable', limit: 50 } })
         .then(res => {
-          const list =
-            res.data?.data ||
-            res.data?.items ||
-            (Array.isArray(res.data) ? res.data : []);
-          const acc = list[0];
+          const acc = pickDefaultAccount(
+            extractList(res),
+            ['1000400', '100400', '10040', '105001', '112000'],
+            /debtor|customer ledger|accounts receivable/i,
+          );
           if (acc) {
-            setFieldValue('accountReceivableId', {
-              id: acc.id,
-              label: `${acc.code} - ${acc.name}`,
-            });
+            setValues(prev =>
+              prev.accountReceivableId?.id
+                ? prev
+                : {
+                    ...prev,
+                    accountReceivableId: {
+                      id: acc.id,
+                      label: `${acc.code} - ${acc.name}`,
+                    },
+                  },
+            );
+          }
+        })
+        .catch(() => {});
+
+      client
+        .get('/account-accounts', { params: { type: 'payable', limit: 50 } })
+        .then(res => {
+          const acc = pickDefaultAccount(
+            extractList(res),
+            ['11211', '205001', '211000'],
+            /creditor|vendor ledger|accounts payable/i,
+          );
+          if (acc) {
+            setValues(prev =>
+              prev.accountPayableId?.id
+                ? prev
+                : {
+                    ...prev,
+                    accountPayableId: {
+                      id: acc.id,
+                      label: `${acc.code} - ${acc.name}`,
+                    },
+                  },
+            );
           }
         })
         .catch(() => {});
@@ -202,11 +342,7 @@ export default function EntityFormScreen({ route, navigation }) {
       client
         .get('/locations', { params: { usage: 'customer', limit: 1 } })
         .then(res => {
-          const list =
-            res.data?.data ||
-            res.data?.items ||
-            (Array.isArray(res.data) ? res.data : []);
-          const loc = list[0];
+          const loc = extractList(res)[0];
           if (loc) {
             setFieldValue('customerLocationId', {
               id: loc.id,
@@ -217,34 +353,11 @@ export default function EntityFormScreen({ route, navigation }) {
         .catch(() => {});
     }
 
-    if (isCust || isVend) {
-      client
-        .get('/account-accounts', { params: { type: 'payable', limit: 1 } })
-        .then(res => {
-          const list =
-            res.data?.data ||
-            res.data?.items ||
-            (Array.isArray(res.data) ? res.data : []);
-          const acc = list[0];
-          if (acc) {
-            setFieldValue('accountPayableId', {
-              id: acc.id,
-              label: `${acc.code} - ${acc.name}`,
-            });
-          }
-        })
-        .catch(() => {});
-    }
-
     if (isVend) {
       client
         .get('/locations', { params: { usage: 'vendor', limit: 1 } })
         .then(res => {
-          const list =
-            res.data?.data ||
-            res.data?.items ||
-            (Array.isArray(res.data) ? res.data : []);
-          const loc = list[0];
+          const loc = extractList(res)[0];
           if (loc) {
             setFieldValue('vendorLocationId', {
               id: loc.id,
@@ -254,6 +367,7 @@ export default function EntityFormScreen({ route, navigation }) {
         })
         .catch(() => {});
     }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isEdit, entityKey]);
 
   const isPartner = [
@@ -266,6 +380,17 @@ export default function EntityFormScreen({ route, navigation }) {
   ].includes(entityKey);
   const isIndividual = isPartner && values?.companyType === 'individual';
   const isCompany = isPartner && !isIndividual;
+  // code start by jamshed ali - Odoo product.category helper flags
+  const isCategory =
+    entityKey === 'product-categories' || entityKey === 'product-category';
+  const CATEGORY_LOCKED_FIELDS = new Set([
+    'name',
+    'categoryType',
+    'parentId',
+    'prefixSequence',
+    'sequenceCode',
+  ]);
+  // code end by jamshed ali
 
   const visibleFields = entity?.fields
     ? entity.fields.filter(f => {
@@ -331,12 +456,43 @@ export default function EntityFormScreen({ route, navigation }) {
           ? 'e.g. Acme Supplies Pvt Ltd'
           : 'e.g. Acme Corp',
       };
-    } else if (isEdit && field.relation === entityKey) {
+    } else if (field.name === 'accountReceivableId' && isPartner) {
       fieldProps = {
         ...field,
-        params: { ...(field.params || {}), excludeId: id },
+        placeholder: 'Default Debtors account (auto-filled)',
+        description: values?.isCustomer
+          ? 'Defaults to Debtors; a 100xxx Sundry Debtor ledger is auto-created on save unless a custom account is chosen'
+          : 'Default company Receivable (Debtors) account',
+      };
+    } else if (field.name === 'accountPayableId' && isPartner) {
+      fieldProps = {
+        ...field,
+        placeholder: 'Default Creditors account (auto-filled)',
+        description: values?.isVendor
+          ? 'Defaults to Creditors; a 200xxx Sundry Creditor ledger is auto-created on save unless a custom account is chosen'
+          : 'Default company Payable (Creditors) account',
+      };
+    } else if (isEdit && field.relation === entityKey) {
+      // code start by jamshed ali - preserve function params when adding excludeId
+      const baseParams = field.params;
+      fieldProps = {
+        ...field,
+        params:
+          typeof baseParams === 'function'
+            ? formVals => ({ ...(baseParams(formVals) || {}), excludeId: id })
+            : { ...(baseParams || {}), excludeId: id },
+      };
+      // code end by jamshed ali
+    }
+    // code start by jamshed ali - lock Odoo structural fields when products use category
+    if (isCategory && isEdit && categoryLocked && CATEGORY_LOCKED_FIELDS.has(field.name)) {
+      fieldProps = {
+        ...fieldProps,
+        readOnly: true,
+        description: 'Locked (products already exist in this category)',
       };
     }
+    // code end by jamshed ali
     return (
       <FormField
         key={field.name}
@@ -348,15 +504,55 @@ export default function EntityFormScreen({ route, navigation }) {
     );
   };
 
+  const renderFieldsWithSections = fields => {
+    let lastSection = null;
+    return fields.map(field => {
+      const showSection = field.section && field.section !== lastSection;
+      if (field.section) lastSection = field.section;
+      return (
+        <React.Fragment key={field.name}>
+          {showSection ? (
+            <View
+              style={[
+                styles.sectionHeader,
+                fields[0]?.name === field.name && styles.sectionHeaderFirst,
+              ]}>
+              <Text style={styles.sectionHeaderText}>{field.section}</Text>
+            </View>
+          ) : null}
+          {renderField(field)}
+        </React.Fragment>
+      );
+    });
+  };
+
   const handleSave = async () => {
     if (!entity || !api) return;
     const missing = validateRequired(entity, { ...values, __isEdit: isEdit });
     if (missing.length) {
+      if (entity.tabs) {
+        const firstMissingField = visibleFields.find(
+          f => f.required && missing.includes(f.label),
+        );
+        if (firstMissingField?.tab) {
+          setActiveTab(firstMissingField.tab);
+        }
+      }
       Alert.alert(
         'Missing Information',
         `Please fill in required fields: ${missing.join(', ')}`,
       );
       return;
+    }
+    if (entityKey === 'uoms' || entityKey === 'uom') {
+      const cleanUomName = String(values.name || '').trim();
+      if (/[^A-Za-z0-9 ]/.test(cleanUomName)) {
+        const msg =
+          'Special characters are not allowed in UoM name. Only letters, numbers, and spaces are allowed.';
+        setError(msg);
+        Alert.alert('Invalid UoM Name', msg);
+        return;
+      }
     }
     setSaving(true);
     setError(null);
@@ -374,15 +570,23 @@ export default function EntityFormScreen({ route, navigation }) {
         }
       }
       delete payload.creditLimit;
+      // code start by jamshed ali - Display Code is computed by server
+      if (isCategory) {
+        delete payload.categSeqCode;
+      }
+      // code end by jamshed ali
 
-      if (
-        (entityKey === 'account-groups' || entityKey === 'account-group') &&
-        isEdit
-      ) {
-        if (!values.parentId || !values.parentId.id) {
+      // code start by jamshed ali - map Account Group Type Primary/Sub-Group to isPrimary & parentId
+      if (entityKey === 'account-groups' || entityKey === 'account-group') {
+        const primary = values.groupType !== 'sub';
+        payload.isPrimary = primary;
+        delete payload.groupType;
+        delete payload.parentNoneDisplay;
+        if (primary || !values.parentId || !values.parentId.id) {
           payload.parentId = null;
         }
       }
+      // code end by jamshed ali
 
       const saved = isEdit
         ? await api.update(id, payload)
@@ -444,19 +648,126 @@ export default function EntityFormScreen({ route, navigation }) {
         keyboardShouldPersistTaps="handled"
         showsVerticalScrollIndicator={false}
       >
-        <View style={styles.banner}>
-          <View style={styles.bannerIconBox}>
-            <Text style={styles.bannerIcon}>{entity.icon}</Text>
+        {isPartner ? (
+          <View style={styles.odooHeaderCard}>
+            <View style={styles.odooHeaderTopRow}>
+              <View style={styles.odooAvatarBox}>
+                <Text style={styles.odooAvatarText}>
+                  {values.name?.trim()
+                    ? values.name
+                        .trim()
+                        .split(/\s+/)
+                        .slice(0, 2)
+                        .map(w => w[0]?.toUpperCase())
+                        .join('')
+                    : isCompany
+                    ? '🏢'
+                    : '👤'}
+                </Text>
+              </View>
+              <View style={styles.odooHeaderInfo}>
+                <View style={styles.odooBadgeRow}>
+                  <View style={styles.odooKindBadge}>
+                    <Text style={styles.odooKindBadgeText}>
+                      {isCompany ? 'COMPANY' : 'INDIVIDUAL'}
+                    </Text>
+                  </View>
+                  {values.isCustomer ? (
+                    <View style={[styles.odooRoleBadge, styles.odooCustBadge]}>
+                      <Text style={styles.odooCustBadgeText}>Customer</Text>
+                    </View>
+                  ) : null}
+                  {values.isVendor ? (
+                    <View style={[styles.odooRoleBadge, styles.odooVendBadge]}>
+                      <Text style={styles.odooVendBadgeText}>Vendor</Text>
+                    </View>
+                  ) : null}
+                </View>
+                <Text style={styles.odooHeaderTitle} numberOfLines={1}>
+                  {values.name?.trim() ||
+                    (isEdit
+                      ? `Edit ${entity.singular}`
+                      : `New ${entity.singular}`)}
+                </Text>
+                <Text style={styles.odooHeaderSub} numberOfLines={1}>
+                  {[values.city, values.state, values.gstin]
+                    .filter(Boolean)
+                    .join(' · ') ||
+                    (isEdit ? 'Partner Sheet' : 'Odoo Partner Form')}
+                </Text>
+              </View>
+            </View>
           </View>
-          <View style={styles.bannerTextWrap}>
-            <Text style={styles.bannerTitle}>
-              {isEdit
-                ? `Update ${entity.singular}`
-                : `Create New ${entity.singular}`}
-            </Text>
-            <Text style={styles.bannerSubtitle}>{entity.endpoint}</Text>
+        ) : isProductForm ? (
+          /* code start by jamshed ali - Odoo-style Product Sheet Header Card */
+          <View style={styles.odooHeaderCard}>
+            <View style={styles.odooHeaderTopRow}>
+              <ProductImage
+                product={pendingImage === 'remove' ? null : imageRecord}
+                localUri={
+                  pendingImage && pendingImage !== 'remove'
+                    ? pendingImage.asset?.uri
+                    : undefined
+                }
+                size={56}
+                borderRadius={radius.sm}
+              />
+              <View style={styles.productHeaderInfo}>
+                <View style={styles.odooBadgeRow}>
+                  <View style={styles.odooKindBadge}>
+                    <Text style={styles.odooKindBadgeText}>
+                      {(values.type || 'goods').toUpperCase()}
+                    </Text>
+                  </View>
+                  {values.canBeSold ? (
+                    <View style={[styles.odooRoleBadge, styles.odooCustBadge]}>
+                      <Text style={styles.odooCustBadgeText}>Can Sell</Text>
+                    </View>
+                  ) : null}
+                  {values.canBePurchased ? (
+                    <View style={[styles.odooRoleBadge, styles.odooVendBadge]}>
+                      <Text style={styles.odooVendBadgeText}>Can Buy</Text>
+                    </View>
+                  ) : null}
+                </View>
+                <Text style={styles.odooHeaderTitle} numberOfLines={1}>
+                  {values.name?.trim() ||
+                    (isEdit ? 'Edit Product' : 'New Product')}
+                </Text>
+                <Text style={styles.odooHeaderSub} numberOfLines={1}>
+                  {[
+                    values.sku,
+                    values.categoryId?.label,
+                    values.salesPrice != null && Number(values.salesPrice) > 0
+                      ? `Sale ₹${Number(values.salesPrice).toFixed(2)}`
+                      : null,
+                    values.costPrice != null && Number(values.costPrice) > 0
+                      ? `Cost ₹${Number(values.costPrice).toFixed(2)}`
+                      : null,
+                  ]
+                    .filter(Boolean)
+                    .join(' · ') ||
+                    (isEdit ? 'Product Sheet' : 'Odoo Product Form')}
+                </Text>
+              </View>
+            </View>
           </View>
-        </View>
+          /* code end by jamshed ali */
+        ) : (
+          <View style={styles.banner}>
+            <View style={styles.bannerIconBox}>
+              <Text style={styles.bannerIcon}>{entity.icon}</Text>
+            </View>
+            <View style={styles.bannerTextWrap}>
+              <Text style={styles.bannerTitle}>
+                {isEdit
+                  ? `Update ${entity.singular}`
+                  : `Create New ${entity.singular}`}
+              </Text>
+              <Text style={styles.bannerSubtitle}>{entity.endpoint}</Text>
+            </View>
+          </View>
+        )}
 
         {entity.hasImage ? (
           <ProductImageField
@@ -467,34 +778,80 @@ export default function EntityFormScreen({ route, navigation }) {
           />
         ) : null}
 
-        {/* Odoo-style On Hand Quantity Smart Button */}
-        {isEdit && (entityKey === 'products' || entityKey === 'product') && (
-          <TouchableOpacity
-            style={styles.stockSmartCard}
-            onPress={() => setStockModalVisible(true)}
-            activeOpacity={0.7}
-          >
-            <View style={styles.stockSmartLeft}>
-              <View style={styles.stockSmartIconWrap}>
-                <Text style={styles.stockSmartIcon}>📊</Text>
-              </View>
-              <View>
-                <Text style={styles.stockSmartLabel}>Quantity On Hand</Text>
-                <Text style={styles.stockSmartVal}>
-                  {onHandQuantity} {values.uomId?.label || 'Units'}
+        {/* code start by jamshed ali - Odoo Product Smart Buttons: On Hand + Incoming + Outgoing Move History */}
+        {isEdit && isProductForm && (
+          <View style={styles.productSmartSection}>
+            <View style={styles.productSmartRow}>
+              <TouchableOpacity
+                style={[styles.productSmartCard, styles.productSmartOnHand]}
+                onPress={() => setStockModalVisible(true)}
+                activeOpacity={0.75}>
+                <Text style={styles.productSmartEmoji}>📊</Text>
+                <Text style={[styles.productSmartVal, styles.onHandValColor]}>
+                  {onHandQuantity}
                 </Text>
-              </View>
+                <Text style={styles.productSmartLbl} numberOfLines={1}>
+                  On Hand
+                </Text>
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                style={[styles.productSmartCard, styles.productSmartIn]}
+                onPress={() => {
+                  setMoveModalDirection('incoming');
+                  setMoveModalVisible(true);
+                }}
+                activeOpacity={0.75}>
+                <Text style={styles.productSmartEmoji}>↓</Text>
+                <Text style={[styles.productSmartVal, styles.inValColor]}>
+                  +{moveSummary.totalIncoming}
+                </Text>
+                <Text style={styles.productSmartLbl} numberOfLines={1}>
+                  {moveSummary.pendingIncoming > 0
+                    ? `In (+${moveSummary.pendingIncoming} wait)`
+                    : 'Incoming'}
+                </Text>
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                style={[styles.productSmartCard, styles.productSmartOut]}
+                onPress={() => {
+                  setMoveModalDirection('outgoing');
+                  setMoveModalVisible(true);
+                }}
+                activeOpacity={0.75}>
+                <Text style={styles.productSmartEmoji}>↑</Text>
+                <Text style={[styles.productSmartVal, styles.outValColor]}>
+                  -{moveSummary.totalOutgoing}
+                </Text>
+                <Text style={styles.productSmartLbl} numberOfLines={1}>
+                  {moveSummary.pendingOutgoing > 0
+                    ? `Out (${moveSummary.pendingOutgoing} wait)`
+                    : 'Outgoing'}
+                </Text>
+              </TouchableOpacity>
             </View>
-            <View style={styles.stockSmartRight}>
-              <Text style={styles.stockSmartAction}>View ›</Text>
-            </View>
-          </TouchableOpacity>
+
+            <TouchableOpacity
+              style={styles.moveHistoryBtn}
+              onPress={() => {
+                setMoveModalDirection('all');
+                setMoveModalVisible(true);
+              }}
+              activeOpacity={0.75}>
+              <Text style={styles.moveHistoryBtnText}>
+                ⇄ Move History ({moveSummary.totalMoves} moves · In & Out)
+              </Text>
+              <Text style={styles.moveHistoryBtnAction}>View ›</Text>
+            </TouchableOpacity>
+          </View>
         )}
+        {/* code end by jamshed ali */}
 
         <ErrorBanner message={error} />
 
-        <View style={styles.formCard}>
-          {(entity.tabs ? headerFields : visibleFields).map(renderField)}
+        <View style={[styles.formCard, isPartner && styles.odooSheetCard]}>
+          {renderFieldsWithSections(entity.tabs ? headerFields : visibleFields)}
         </View>
 
         {entity.tabs ? (
@@ -527,7 +884,25 @@ export default function EntityFormScreen({ route, navigation }) {
               })}
             </ScrollView>
             <View style={[styles.formCard, styles.tabCard]}>
-              {visibleFields.filter(f => f.tab === activeTab).map(renderField)}
+              {isPartner &&
+              activeTab === 'accounting' &&
+              isIndividual &&
+              values.parentId?.id ? (
+                <View style={styles.parentAccountingBanner}>
+                  <Text style={styles.parentAccountingText}>
+                    Accounting settings (Receivable / Payable ledger) are
+                    managed on parent company{' '}
+                    <Text style={styles.parentAccountingBold}>
+                      {values.parentId.label}
+                    </Text>
+                    .
+                  </Text>
+                </View>
+              ) : null}
+
+              {renderFieldsWithSections(
+                visibleFields.filter(f => f.tab === activeTab),
+              )}
             </View>
           </>
         ) : null}
@@ -556,8 +931,25 @@ export default function EntityFormScreen({ route, navigation }) {
           productId={id}
           product={values}
           onClose={() => setStockModalVisible(false)}
+          onOpenMoveHistory={() => {
+            setStockModalVisible(false);
+            setMoveModalDirection('all');
+            setTimeout(() => setMoveModalVisible(true), 250);
+          }}
         />
       )}
+
+      {/* code start by jamshed ali - Product Move History Modal (Incoming & Outgoing) */}
+      {isEdit && isProductForm && (
+        <ProductMoveHistoryModal
+          visible={moveModalVisible}
+          productId={id}
+          product={values}
+          initialDirection={moveModalDirection}
+          onClose={() => setMoveModalVisible(false)}
+        />
+      )}
+      {/* code end by jamshed ali */}
     </ScreenContainer>
   );
 }
@@ -630,6 +1022,8 @@ const styles = StyleSheet.create({
     backgroundColor: colors.surface,
     borderColor: colors.border,
     borderBottomColor: colors.surface,
+    borderTopWidth: 2,
+    borderTopColor: colors.primary,
   },
   tabText: {
     ...typography.captionBold,
@@ -642,6 +1036,126 @@ const styles = StyleSheet.create({
     borderTopWidth: 0,
     borderTopLeftRadius: 0,
     borderTopRightRadius: 0,
+  },
+  odooHeaderCard: {
+    backgroundColor: colors.surface,
+    borderRadius: radius.md,
+    borderWidth: 1,
+    borderColor: colors.border,
+    borderTopWidth: 3,
+    borderTopColor: colors.primary,
+    padding: spacing.md,
+    marginBottom: spacing.md,
+  },
+  odooHeaderTopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  odooAvatarBox: {
+    width: 52,
+    height: 52,
+    borderRadius: radius.sm,
+    backgroundColor: colors.primaryLight,
+    borderWidth: 1,
+    borderColor: colors.border,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginRight: spacing.md,
+  },
+  odooAvatarText: {
+    fontSize: 18,
+    fontWeight: '800',
+    color: colors.primary,
+  },
+  odooHeaderInfo: {
+    flex: 1,
+  },
+  odooBadgeRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
+    marginBottom: 4,
+  },
+  odooKindBadge: {
+    backgroundColor: colors.surfaceSubtle,
+    borderWidth: 1,
+    borderColor: colors.border,
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: 4,
+  },
+  odooKindBadgeText: {
+    fontSize: 10,
+    fontWeight: '700',
+    color: colors.textMuted,
+    letterSpacing: 0.4,
+  },
+  odooRoleBadge: {
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: 4,
+  },
+  odooCustBadge: {
+    backgroundColor: colors.secondarySoft,
+  },
+  odooCustBadgeText: {
+    fontSize: 10,
+    fontWeight: '700',
+    color: '#047857',
+  },
+  odooVendBadge: {
+    backgroundColor: colors.amberSoft,
+  },
+  odooVendBadgeText: {
+    fontSize: 10,
+    fontWeight: '700',
+    color: colors.amberText,
+  },
+  odooHeaderTitle: {
+    ...typography.h3,
+    fontSize: 17,
+    color: colors.text,
+  },
+  odooHeaderSub: {
+    ...typography.caption,
+    color: colors.textMuted,
+    marginTop: 2,
+  },
+  odooSheetCard: {
+    paddingBottom: spacing.xs,
+  },
+  sectionHeader: {
+    borderBottomWidth: 1,
+    borderBottomColor: colors.border,
+    paddingBottom: 4,
+    marginTop: spacing.sm,
+    marginBottom: spacing.md,
+  },
+  sectionHeaderFirst: {
+    marginTop: 0,
+  },
+  sectionHeaderText: {
+    fontSize: 11,
+    fontWeight: '800',
+    textTransform: 'uppercase',
+    letterSpacing: 0.7,
+    color: colors.primary,
+  },
+  parentAccountingBanner: {
+    backgroundColor: colors.primaryLight,
+    borderWidth: 1,
+    borderColor: colors.border,
+    borderRadius: radius.sm,
+    padding: spacing.sm + 2,
+    marginBottom: spacing.md,
+  },
+  parentAccountingText: {
+    ...typography.caption,
+    color: colors.text,
+  },
+  parentAccountingBold: {
+    fontWeight: '700',
+    color: colors.primaryDark,
   },
   buttonGroup: {
     marginTop: spacing.xs,
@@ -696,4 +1210,81 @@ const styles = StyleSheet.create({
     ...typography.captionBold,
     color: '#057A60',
   },
+  // code start by jamshed ali - Odoo Product Header & Smart Cards styles
+  productHeaderInfo: {
+    flex: 1,
+    marginLeft: spacing.md,
+  },
+  productSmartSection: {
+    marginBottom: spacing.md,
+  },
+  productSmartRow: {
+    flexDirection: 'row',
+    gap: spacing.xs + 2,
+    marginBottom: spacing.xs + 2,
+  },
+  productSmartCard: {
+    flex: 1,
+    borderRadius: radius.md,
+    borderWidth: 1,
+    paddingVertical: spacing.sm + 2,
+    paddingHorizontal: spacing.xs + 2,
+    alignItems: 'center',
+  },
+  productSmartOnHand: {
+    backgroundColor: '#F0FDF4',
+    borderColor: '#BBF7D0',
+  },
+  productSmartIn: {
+    backgroundColor: '#ECFDF5',
+    borderColor: '#A7F3D0',
+  },
+  productSmartOut: {
+    backgroundColor: '#FEF2F2',
+    borderColor: '#FECACA',
+  },
+  productSmartEmoji: {
+    fontSize: 15,
+    fontWeight: '800',
+  },
+  productSmartVal: {
+    fontSize: 16,
+    fontWeight: '800',
+    marginTop: 2,
+  },
+  onHandValColor: {
+    color: '#166534',
+  },
+  inValColor: {
+    color: '#15803D',
+  },
+  outValColor: {
+    color: '#B91C1C',
+  },
+  productSmartLbl: {
+    fontSize: 10,
+    fontWeight: '700',
+    color: colors.textMuted,
+    marginTop: 1,
+  },
+  moveHistoryBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.border,
+    borderRadius: radius.sm,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.sm,
+  },
+  moveHistoryBtnText: {
+    ...typography.captionBold,
+    color: colors.text,
+  },
+  moveHistoryBtnAction: {
+    ...typography.captionBold,
+    color: colors.primary,
+  },
+  // code end by jamshed ali
 });

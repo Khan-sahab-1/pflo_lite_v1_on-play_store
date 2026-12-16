@@ -17,6 +17,10 @@ const formatDateTime = value => {
 
 function RunCard({ run, onConfirm, busy }) {
   const confirmed = run.status === 'confirmed';
+  // code start by jamshed ali - show proper label & counts for Accounting Masters, Vouchers & Product Masters
+  const isAccount = run.type === 'account_masters';
+  const isVoucher = run.type === 'vouchers';
+  const typeLabel = isVoucher ? 'Vouchers' : isAccount ? 'Accounting Masters' : 'Product Masters';
   return (
     <View style={styles.card}>
       <View style={styles.cardHeader}>
@@ -28,7 +32,7 @@ function RunCard({ run, onConfirm, busy }) {
         </View>
       </View>
       <Text style={styles.meta}>
-        {formatDateTime(run.createdAt)} · {EXPORT_MODE_LABELS[run.mode] || run.mode}
+        {typeLabel} · {formatDateTime(run.createdAt)} · {EXPORT_MODE_LABELS[run.mode] || run.mode}
       </Text>
       {run.fromDate || run.toDate ? (
         <Text style={styles.meta}>
@@ -36,9 +40,14 @@ function RunCard({ run, onConfirm, busy }) {
         </Text>
       ) : null}
       <Text style={styles.counts}>
-        {run.unitCount} unit(s) · {run.groupCount} group(s) · {run.itemCount} item(s)
+        {isVoucher
+          ? `${run.itemCount} voucher(s)`
+          : isAccount
+            ? `${run.groupCount} group(s) · ${run.itemCount} ledger(s)`
+            : `${run.unitCount} unit(s) · ${run.groupCount} group(s) · ${run.itemCount} item(s)`}
         {run.skippedCount ? ` · ${run.skippedCount} skipped` : ''}
       </Text>
+      {/* code end by jamshed ali */}
       {confirmed ? (
         <Text style={styles.meta}>Imported on {formatDateTime(run.confirmedAt)}</Text>
       ) : (

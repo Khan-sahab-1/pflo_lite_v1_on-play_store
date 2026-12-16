@@ -9,6 +9,9 @@ import { createCrudApi } from '../../api/crud';
 import { getErrorMessage } from '../../api/client';
 import { getEntity } from '../../config/entities';
 import ProductStockModal from '../../components/ProductStockModal';
+// code start by jamshed ali - ProductMoveHistoryModal import
+import ProductMoveHistoryModal from '../../components/ProductMoveHistoryModal';
+// code end by jamshed ali
 import { capitalizeWords } from '../../utils/textFormat';
 import ProductImage from '../../components/ProductImage';
 import { colors, radius, spacing, shadows, typography } from '../../theme/theme';
@@ -22,12 +25,16 @@ export default function EntityListScreen({ route, navigation }) {
   const [items, setItems] = useState([]);
   const [page, setPage] = useState(1);
   const [totalPages, setTotalPages] = useState(1);
+  const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState(null);
   const [stockModalVisible, setStockModalVisible] = useState(false);
   const [selectedProduct, setSelectedProduct] = useState(null);
+  // code start by jamshed ali - Move History modal state on list screen
+  const [moveHistoryVisible, setMoveHistoryVisible] = useState(false);
+  // code end by jamshed ali
 
   const handleAddNew = useCallback(() => {
     navigation.navigate('EntityForm', { entityKey, id: null });
@@ -64,8 +71,10 @@ export default function EntityListScreen({ route, navigation }) {
           search: searchTerm || undefined,
           ...(entity?.defaultParams || {}),
         });
+        const totalCount = res?.total ?? res?.data?.length ?? 0;
         setTotalPages(res.totalPages ?? 1);
         setPage(res.page ?? pageNum);
+        setTotal(totalCount);
         setItems(prev => (pageNum === 1 ? (res?.data || []) : [...prev, ...(res?.data || [])]));
       } catch (e) {
         setError(getErrorMessage(e));
@@ -136,12 +145,18 @@ export default function EntityListScreen({ route, navigation }) {
       if (item.uqc?.name) parts.push(`UQC: ${item.uqc.name}`);
     }
     if (entityKey === 'products' || entityKey === 'product') {
+      // code start by jamshed ali - richer Odoo Product list subtitle (SKU, category, sales price)
+      if (item.category?.name) parts.push(item.category.name);
+      if (item.salesPrice != null && Number(item.salesPrice) > 0) {
+        parts.push(`₹${Number(item.salesPrice).toFixed(2)}`);
+      }
       if (item.lotNumber) {
         parts.push(`Lot/SN: ${item.lotNumber}`);
       } else if (item.tracking && item.tracking !== 'none') {
         const trackingLabel = item.tracking === 'lot' ? 'By Lots' : 'By Serial';
         parts.push(`Tracking: ${trackingLabel}`);
       }
+      // code end by jamshed ali
     }
     if (
       (entityKey === 'customers' ||
@@ -168,14 +183,35 @@ export default function EntityListScreen({ route, navigation }) {
         parts.push(structureLabels[item.companyStructure] || item.companyStructure);
       }
     }
+    // code start by jamshed ali - show Nature & Primary/Parent Group instead of codePrefix
     if (entityKey === 'account-groups') {
-      if (item.codePrefix) parts.push(`Prefix: ${item.codePrefix}`);
-      if (item.parent?.name) {
+      const natureLabels = {
+        income: 'Income',
+        expense: 'Expense',
+        liabilities: 'Liabilities',
+        assets: 'Assets',
+      };
+      if (item.nature) parts.push(natureLabels[item.nature] || item.nature);
+      if (!item.isPrimary && item.parent?.name) {
         parts.push(`Parent: ${item.parent.name}`);
       } else {
-        parts.push('Primary Group');
+        parts.push('Primary (Parent: None)');
       }
     }
+    // code end by jamshed ali
+    // code start by jamshed ali - Odoo product-categories list subtitle
+    if (entityKey === 'product-categories' || entityKey === 'product-category') {
+      const catTypeLabels = {
+        raw_material: 'Raw Material',
+        finish_good: 'Finished Good',
+        semi_finish: 'Semi Finished Goods',
+        service: 'Services',
+        capital_good: 'Capital Goods',
+      };
+      if (item.categSeqCode) parts.push(`Display Code: ${item.categSeqCode}`);
+      if (item.categoryType) parts.push(catTypeLabels[item.categoryType] || item.categoryType);
+    }
+    // code end by jamshed ali
     return parts.length > 0 ? parts.join(' • ') : undefined;
   };
 
@@ -202,7 +238,8 @@ export default function EntityListScreen({ route, navigation }) {
         {!loading && items.length > 0 ? (
           <View style={styles.metaRow}>
             <Text style={styles.countText}>
-              {items.length} {items.length === 1 ? entity.singular.toLowerCase() : entity.title.toLowerCase()}
+              {total > items.length ? `${items.length} of ${total}` : items.length}{' '}
+              {(total || items.length) === 1 ? entity.singular.toLowerCase() : entity.title.toLowerCase()}
             </Text>
             <Text style={styles.hintText}>Long-press to delete</Text>
           </View>
@@ -248,6 +285,7 @@ export default function EntityListScreen({ route, navigation }) {
                 leading={entity.hasImage ? <ProductImage product={item} size={44} /> : undefined}
                 title={(() => {
                   const t = item[entity.primaryField] ?? item.name ?? item.code ?? item.id ?? '—';
+                  if (entity.uppercaseLabel) return String(t).toUpperCase();
                   return entity.capitalizeLabel ? capitalizeWords(t) : t;
                 })()}
                 subtitle={renderSubtitle(item)}
@@ -286,7 +324,20 @@ export default function EntityListScreen({ route, navigation }) {
         productId={selectedProduct?.id}
         product={selectedProduct}
         onClose={() => setStockModalVisible(false)}
+        onOpenMoveHistory={() => {
+          setStockModalVisible(false);
+          setTimeout(() => setMoveHistoryVisible(true), 250);
+        }}
       />
+
+      {/* code start by jamshed ali - Product Move History Modal */}
+      <ProductMoveHistoryModal
+        visible={moveHistoryVisible}
+        productId={selectedProduct?.id}
+        product={selectedProduct}
+        onClose={() => setMoveHistoryVisible(false)}
+      />
+      {/* code end by jamshed ali */}
     </ScreenContainer>
   );
 }

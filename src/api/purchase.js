@@ -34,6 +34,13 @@ export const purchaseOrdersApi = {
     return data;
   },
 
+  // code start by jamshed ali - direct PO validate endpoint
+  validate: async (id) => {
+    const { data } = await client.patch(`/purchase-orders/${id}/validate`);
+    return data;
+  },
+  // code end by jamshed ali
+
   approve: async (id) => {
     const { data } = await client.patch(`/purchase-orders/${id}/approve`);
     return data;

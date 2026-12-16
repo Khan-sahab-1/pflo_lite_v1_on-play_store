@@ -21,14 +21,16 @@ const OPERATIONS_MENU = [
     subtitle: 'Client invoices, payments & balances',
     screen: navigationScreen.CUSTOMER_INVOICES,
   },
-  // {
-  //   key: 'credit-notes',
-  //   icon: '↩️',
-  //   title: 'Credit Notes',
-  //   subtitle: 'Customer refunds against invoices (draft, confirm, validate)',
-  //   screen: navigationScreen.CUSTOMER_INVOICES,
-  //   params: { mode: 'credit' },
-  // },
+  // code start by jamshed ali - uncomment Credit Notes button under Sales
+  {
+    key: 'credit-notes',
+    icon: '↩️',
+    title: 'Credit Notes',
+    subtitle: 'Customer refunds against invoices (draft, validate)',
+    screen: navigationScreen.CUSTOMER_INVOICES,
+    params: { mode: 'credit' },
+  },
+  // code end by jamshed ali
 ];
 
 const DEFAULT_SALES_MODULES = [

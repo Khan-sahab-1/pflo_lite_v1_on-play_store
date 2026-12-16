@@ -104,11 +104,13 @@ export default function CreditNoteWizard({ visible, invoice, kind = 'credit', on
             <View style={[styles.radio, styles.radioOn]}>
               <View style={styles.radioDot} />
             </View>
-            <Text style={styles.radioText}>Create a draft credit note</Text>
+            <Text style={styles.radioText}>
+              {kind === 'debit' ? 'Create a draft debit note' : 'Create a draft credit note'}
+            </Text>
           </View>
           <Text style={styles.help}>
-            You will be able to edit and validate this credit note directly or keep it draft, waiting
-            for the document to be issued by your supplier/customer.
+            You will be able to edit and validate this {kind === 'debit' ? 'debit note' : 'credit note'} directly or keep it draft, waiting
+            for the document to be issued by your {kind === 'debit' ? 'vendor' : 'customer'}.
           </Text>
 
           {/* Reason */}

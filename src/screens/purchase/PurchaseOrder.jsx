@@ -28,8 +28,7 @@ const ORDER_TYPE_LABELS = {
 const FILTER_TABS = [
   { key: 'all', label: 'All' },
   { key: 'draft', label: 'Draft' },
-  { key: 'to_approve', label: 'To Approve' },
-  { key: 'approved', label: 'Approved' },
+  { key: 'approved', label: 'Validated' },
   { key: 'cancelled', label: 'Cancelled' },
 ];
 
@@ -82,79 +81,24 @@ export default function PurchaseOrder({ navigation }) {
     return unsubscribe;
   }, [navigation, fetchOrders]);
 
-  // Workflow Action 1: Confirm Order (Generate PO Number, stays in draft)
-  const handleConfirmOrder = async (orderId, orderName) => {
+  // code start by jamshed ali - direct Validate PO (confirm & generate Vendor Bill + Stock Receipt without admin approval)
+  const handleValidateOrder = async (orderId, orderName) => {
     Alert.alert(
-      'Confirm Order',
-      'Confirm this order and generate official PO Number?',
+      'Validate Purchase Order',
+      `Validate ${orderName || 'this Purchase Order'}? This will generate the Vendor Bill and Incoming Stock Receipt.`,
       [
         { text: 'Cancel', style: 'cancel' },
         {
-          text: 'Confirm Order',
+          text: 'Validate',
           onPress: async () => {
             setActionLoadingId(orderId);
             try {
-              const res = await purchaseOrdersApi.confirm(orderId);
-              Alert.alert(
-                'Order Confirmed!',
-                `Official Purchase Order ${res?.name || ''} generated successfully.\n\nYou can now send it for approval.`,
-              );
-              fetchOrders();
-            } catch (err) {
-              Alert.alert('Error', err?.response?.data?.message || 'Failed to confirm order');
-            } finally {
-              setActionLoadingId(null);
-            }
-          },
-        },
-      ],
-    );
-  };
-
-  // Workflow Action 2: Send for Approval (Transitions to to_approve)
-  const handleSendForApproval = async (orderId, orderName) => {
-    Alert.alert(
-      'Send for Approval',
-      `Send Purchase Order ${orderName || ''} for manager approval?`,
-      [
-        { text: 'Cancel', style: 'cancel' },
-        {
-          text: 'Send for Approval',
-          onPress: async () => {
-            setActionLoadingId(orderId);
-            try {
-              await purchaseOrdersApi.sendForApproval(orderId);
-              Alert.alert('Success', `PO ${orderName || ''} is now pending approval.`);
-              fetchOrders();
-            } catch (err) {
-              Alert.alert('Error', err?.response?.data?.message || 'Failed to send for approval');
-            } finally {
-              setActionLoadingId(null);
-            }
-          },
-        },
-      ],
-    );
-  };
-
-  // Workflow Action 2: Admin Approve PO (Direct Vendor Bill Created)
-  const handleApproveOrder = async (orderId, orderName) => {
-    Alert.alert(
-      'Approve Purchase Order',
-      `Approve PO ${orderName}? This will generate both the Incoming Stock Receipt (WH/IN/...) and the Vendor Bill.`,
-      [
-        { text: 'Cancel', style: 'cancel' },
-        {
-          text: 'Approve PO',
-          onPress: async () => {
-            setActionLoadingId(orderId);
-            try {
-              const res = await purchaseOrdersApi.approve(orderId);
+              const res = await purchaseOrdersApi.validate(orderId);
               const billNo = res?.vendorBill?.billNumber || 'Draft Bill';
               const pickingNo = res?.stockPicking?.name;
               Alert.alert(
-                'PO Approved!',
-                `PO ${orderName} approved!\n\n🧾 Vendor Bill: ${billNo || 'Created'}\n📦 Stock Receipt: ${pickingNo || 'Created'}\n\nInventory moves & Accounting entries are ready!`,
+                'PO Validated!',
+                `PO ${res?.name || orderName || ''} validated!\n\n🧾 Vendor Bill: ${billNo || 'Created'}\n📦 Stock Receipt: ${pickingNo || 'Created'}\n\nInventory moves & Accounting entries are ready!`,
                 [
                   { text: 'OK' },
                   {
@@ -172,7 +116,7 @@ export default function PurchaseOrder({ navigation }) {
               );
               fetchOrders();
             } catch (err) {
-              Alert.alert('Error', err?.response?.data?.message || 'Failed to approve PO');
+              Alert.alert('Error', err?.response?.data?.message || 'Failed to validate PO');
             } finally {
               setActionLoadingId(null);
             }
@@ -181,6 +125,7 @@ export default function PurchaseOrder({ navigation }) {
       ],
     );
   };
+  // code end by jamshed ali
 
   const handleReceiveGoods = async (order) => {
     const billState = order.vendorBill?.state?.toLowerCase();
@@ -257,7 +202,7 @@ export default function PurchaseOrder({ navigation }) {
   const renderListItem = ({ item }) => {
     const typeMeta = ORDER_TYPE_LABELS[item.type] || ORDER_TYPE_LABELS.adhoc;
     const vendorName = item.vendor?.name || 'General Vendor';
-    const locationName = item.warehouse?.name || 'Main Warehouse';
+    const locationName = item.warehouse?.name || 'Main Location';
     const formattedTotal = Number(item.amountTotal || item.totalAmount || 0).toLocaleString('en-IN', {
       minimumFractionDigits: 2,
       maximumFractionDigits: 2,
@@ -300,6 +245,20 @@ export default function PurchaseOrder({ navigation }) {
           </View>
         </View>
 
+        {(item.state === 'draft' || item.state === 'to_approve') && (
+          <View style={styles.actionRow}>
+            <TouchableOpacity
+              style={styles.btnApprove}
+              activeOpacity={0.8}
+              disabled={actionLoadingId === item.id}
+              onPress={() => handleValidateOrder(item.id, item.name)}>
+              <Text style={styles.btnApproveText}>
+                {actionLoadingId === item.id ? 'Validating...' : 'Validate ✓'}
+              </Text>
+            </TouchableOpacity>
+          </View>
+        )}
+
         {(item.state === 'approved' || item.state === 'billed') && item.vendorBill && (
           <View style={styles.actionRow}>
             <TouchableOpacity
@@ -324,7 +283,7 @@ export default function PurchaseOrder({ navigation }) {
   const renderOrderItem = ({ item }) => {
     const typeMeta = ORDER_TYPE_LABELS[item.type] || ORDER_TYPE_LABELS.adhoc;
     const vendorName = item.vendor?.name || 'General Vendor';
-    const warehouseName = item.warehouse?.name || 'Main Warehouse';
+    const warehouseName = item.warehouse?.name || 'Main Location';
     const formattedTotal = Number(item.amountTotal || item.totalAmount || 0).toLocaleString('en-IN', {
       minimumFractionDigits: 2,
       maximumFractionDigits: 2,
@@ -392,38 +351,14 @@ export default function PurchaseOrder({ navigation }) {
 
         {/* Dynamic Workflow Action Buttons */}
         <View style={styles.actionRow}>
-          {item.state === 'draft' && !item.name && (
-            <TouchableOpacity
-              style={styles.btnConfirm}
-              activeOpacity={0.8}
-              disabled={isActionLoading}
-              onPress={() => handleConfirmOrder(item.id, item.name)}>
-              <Text style={styles.btnConfirmText}>
-                {isActionLoading ? 'Confirming...' : 'Confirm Order'}
-              </Text>
-            </TouchableOpacity>
-          )}
-
-          {item.state === 'draft' && Boolean(item.name) && (
-            <TouchableOpacity
-              style={styles.btnSendApproval}
-              activeOpacity={0.8}
-              disabled={isActionLoading}
-              onPress={() => handleSendForApproval(item.id, item.name)}>
-              <Text style={styles.btnSendApprovalText}>
-                {isActionLoading ? 'Sending...' : 'Send for Approval →'}
-              </Text>
-            </TouchableOpacity>
-          )}
-
-          {item.state === 'to_approve' && (
+          {(item.state === 'draft' || item.state === 'to_approve') && (
             <TouchableOpacity
               style={styles.btnApprove}
               activeOpacity={0.8}
               disabled={isActionLoading}
-              onPress={() => handleApproveOrder(item.id, item.name)}>
+              onPress={() => handleValidateOrder(item.id, item.name)}>
               <Text style={styles.btnApproveText}>
-                {isActionLoading ? 'Approving...' : '✓ Approve PO '}
+                {isActionLoading ? 'Validating...' : 'Validate ✓'}
               </Text>
             </TouchableOpacity>
           )}

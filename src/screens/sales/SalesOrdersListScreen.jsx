@@ -31,8 +31,7 @@ const ORDER_TYPE_LABELS = {
 const STATE_FILTERS = [
   { key: 'all', label: 'All' },
   { key: 'draft', label: 'Draft' },
-  { key: 'to_approve', label: 'To Approve' },
-  { key: 'approved', label: 'Approved' },
+  { key: 'approved', label: 'Confirmed' },
   { key: 'cancel', label: 'Cancelled' },
 ];
 
@@ -102,73 +101,30 @@ export default function SalesOrdersListScreen() {
     setRefreshing(false);
   };
 
-  // Workflow Action 1: Send for Approval (Transitions to to_approve)
-  const handleSendForApproval = async (orderId, orderName) => {
+  // code start by jamshed ali - direct Validate SO (confirm without approval step)
+  const handleValidateOrder = async (orderId, orderName) => {
     Alert.alert(
-      'Send for Approval',
-      `Send Sales Order ${orderName || ''} for manager approval?`,
+      'Validate Sales Order',
+      `Validate ${orderName || 'this Sales Order'}? This will confirm the order and create the Outgoing Delivery.`,
       [
         { text: 'Cancel', style: 'cancel' },
         {
-          text: 'Send for Approval',
-          onPress: async () => {
-            setActionLoadingId(orderId);
-            try {
-              await salesApi.sendForApproval(orderId);
-              Alert.alert('Success', `SO ${orderName || ''} is now pending approval.`);
-              loadData();
-            } catch (err) {
-              Alert.alert('Error', err?.response?.data?.message || 'Failed to send for approval');
-            } finally {
-              setActionLoadingId(null);
-            }
-          },
-        },
-      ],
-    );
-  };
-
-  // Workflow Action 2: Admin Approve SO (Direct Customer Bill Created)
-  const handleApprove = async (orderId, orderName) => {
-    Alert.alert(
-      'Approve Sales Order',
-      `Approve SO ${orderName}? This will generate both the Outgoing Delivery (WH/OUT/...) and the Customer Bill.`,
-      [
-        { text: 'Cancel', style: 'cancel' },
-        {
-          text: 'Approve SO',
+          text: 'Validate',
           onPress: async () => {
             setActionLoadingId(orderId);
             try {
               const res = await withGstinWarning(proceed =>
-                salesApi.approveOrder(orderId, { gstinWarningProceed: proceed }),
+                salesApi.confirmOrder(orderId, { gstinWarningProceed: proceed }),
               );
               if (!res) return;
-              const billNo = res?.customerInvoice?.invoiceNumber || 'Draft Bill';
               const pickingNo = res?.stockPicking?.name || 'Created';
               Alert.alert(
-                'SO Approved!',
-                `SO ${orderName} approved!\n\n🧾 Customer Bill: ${billNo}\n📦 Delivery Order: ${pickingNo}\n\nInventory dispatch & Accounting entries are ready!`,
-                [
-                  { text: 'OK' },
-                  {
-                    text: 'View Bill',
-                    onPress: () => {
-                      if (res?.customerInvoice) {
-                        navigation.navigate(navigationScreen.CUSTOMER_INVOICE_DETAIL, {
-                          invoice: res.customerInvoice,
-                          invoiceId: res.customerInvoice.id,
-                        });
-                      } else {
-                        navigation.navigate(navigationScreen.CUSTOMER_INVOICES);
-                      }
-                    },
-                  },
-                ],
+                'Sales Order Validated!',
+                `${res?.soNumber || res?.name || orderName} is confirmed.\n\n📦 Delivery Order: ${pickingNo}`,
               );
               loadData();
             } catch (err) {
-              Alert.alert('Error', err?.response?.data?.message || 'Failed to approve order');
+              Alert.alert('Error', err?.response?.data?.message || 'Failed to validate order');
             } finally {
               setActionLoadingId(null);
             }
@@ -177,6 +133,7 @@ export default function SalesOrdersListScreen() {
       ],
     );
   };
+  // code end by jamshed ali
 
   const renderListItem = ({ item }) => {
     const typeMeta = ORDER_TYPE_LABELS[item.type] || ORDER_TYPE_LABELS.adhoc;
@@ -190,7 +147,7 @@ export default function SalesOrdersListScreen() {
       typeof item.customer === 'string'
         ? item.customer
         : item.customer?.name || 'General Customer';
-    const locationName = item.warehouse?.name || 'Main Warehouse';
+    const locationName = item.warehouse?.name || 'Main Location';
     const isToApprove = item.state === 'sent_for_approval' || item.state === 'to_approve';
     const isApproved =
       item.state === 'approved' || item.state === 'sale' || item.state === 'done';
@@ -245,28 +202,16 @@ export default function SalesOrdersListScreen() {
           </View>
         </View>
 
-        {/* Dynamic Workflow Actions on List Item (No Edit Button!) */}
+        {/* Dynamic Workflow Actions on List Item */}
         <View style={styles.actionRow}>
-          {isDraft && (
-            <TouchableOpacity
-              style={styles.btnSendApproval}
-              activeOpacity={0.8}
-              disabled={isActionLoading}
-              onPress={() => handleSendForApproval(item.id, item.soNumber || item.name)}>
-              <Text style={styles.btnSendApprovalText}>
-                {isActionLoading ? 'Sending...' : 'Send for Approval →'}
-              </Text>
-            </TouchableOpacity>
-          )}
-
-          {isToApprove && (
+          {(isDraft || isToApprove) && (
             <TouchableOpacity
               style={styles.btnApprove}
               activeOpacity={0.8}
               disabled={isActionLoading}
-              onPress={() => handleApprove(item.id, item.soNumber || item.name)}>
+              onPress={() => handleValidateOrder(item.id, item.soNumber || item.name)}>
               <Text style={styles.btnApproveText}>
-                {isActionLoading ? 'Approving...' : '✓ Approve SO'}
+                {isActionLoading ? 'Validating...' : 'Validate ✓'}
               </Text>
             </TouchableOpacity>
           )}
@@ -336,7 +281,7 @@ export default function SalesOrdersListScreen() {
       typeof item.customer === 'string'
         ? item.customer
         : item.customer?.name || 'General Customer';
-    const warehouseName = item.warehouse?.name || 'Main Warehouse';
+    const warehouseName = item.warehouse?.name || 'Main Location';
     const isToApprove = item.state === 'sent_for_approval' || item.state === 'to_approve';
     const isApproved =
       item.state === 'approved' || item.state === 'sale' || item.state === 'done';
@@ -406,28 +351,16 @@ export default function SalesOrdersListScreen() {
           </View>
         </View>
 
-        {/* Dynamic Workflow Action Buttons (No Edit Button!) */}
+        {/* Dynamic Workflow Action Buttons */}
         <View style={styles.actionRow}>
-          {isDraft && (
-            <TouchableOpacity
-              style={styles.btnSendApproval}
-              activeOpacity={0.8}
-              disabled={isActionLoading}
-              onPress={() => handleSendForApproval(item.id, item.soNumber || item.name)}>
-              <Text style={styles.btnSendApprovalText}>
-                {isActionLoading ? 'Sending...' : 'Send for Approval →'}
-              </Text>
-            </TouchableOpacity>
-          )}
-
-          {isToApprove && (
+          {(isDraft || isToApprove) && (
             <TouchableOpacity
               style={styles.btnApprove}
               activeOpacity={0.8}
               disabled={isActionLoading}
-              onPress={() => handleApprove(item.id, item.soNumber || item.name)}>
+              onPress={() => handleValidateOrder(item.id, item.soNumber || item.name)}>
               <Text style={styles.btnApproveText}>
-                {isActionLoading ? 'Approving...' : '✓ Approve SO'}
+                {isActionLoading ? 'Validating...' : 'Validate ✓'}
               </Text>
             </TouchableOpacity>
           )}

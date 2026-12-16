@@ -38,7 +38,7 @@ import { hsnTaxesForToday } from '../utils/hsnTaxes';
  * Country → State → City dropdowns. Values are stored as plain names.
  * Changing a parent clears its children (`clears`, handled in EntityFormScreen).
  */
-function addressGeoFields({ defaultCountry } = {}) {
+function addressGeoFields({ defaultCountry, required = false } = {}) {
   return [
     {
       name: 'country',
@@ -46,14 +46,23 @@ function addressGeoFields({ defaultCountry } = {}) {
       type: 'geo',
       geo: 'country',
       default: defaultCountry,
+      required,
       clears: ['state', 'city'],
     },
-    { name: 'state', label: 'State', type: 'geo', geo: 'state', clears: ['city'] },
-    { name: 'city', label: 'City', type: 'geo', geo: 'city' },
+    { name: 'state', label: 'State', type: 'geo', geo: 'state', required, clears: ['city'] },
+    { name: 'city', label: 'City', type: 'geo', geo: 'city', required },
   ];
 }
 
+const PARTNER_TABS = [
+  { key: 'contacts', label: 'Contacts & Addresses' },
+  { key: 'sales_purchase', label: 'Sales & Purchases' },
+  { key: 'accounting', label: 'Invoicing' },
+  { key: 'notes', label: 'Internal Notes' },
+];
+
 export const ENTITIES = {
+  // code start by jamshed ali - Odoo product.category: Name, Category For, Parent Category, Sequence (Prefix+Seq), Display Code
   'product-categories': {
     key: 'product-categories',
     endpoint: '/product-categories',
@@ -64,19 +73,47 @@ export const ENTITIES = {
     secondaryField: 'completeName',
     sendNullWhenCleared: true, // an emptied Prefix / Sequence is cleared on the server
     fields: [
-      { name: 'name', label: 'Name', type: 'text', required: true },
+      {
+        name: 'name',
+        label: 'Category Name',
+        type: 'text',
+        large: true,
+        required: true,
+        placeholder: 'e.g. Lamps / Raw Material',
+      },
+      {
+        name: 'categoryType',
+        label: 'Category For',
+        type: 'radio',
+        required: true,
+        default: 'raw_material',
+        options: [
+          { value: 'raw_material', label: 'Raw Material' },
+          { value: 'finish_good', label: 'Finished Good' },
+          { value: 'semi_finish', label: 'Semi Finished Goods' },
+          { value: 'service', label: 'Services' },
+          { value: 'capital_good', label: 'Capital Goods' },
+        ],
+      },
       {
         name: 'parentId',
         label: 'Parent Category',
         type: 'relation',
         relation: 'product-categories',
+        params: values =>
+          values?.categoryType
+            ? { categoryType: values.categoryType, strict: true }
+            : {},
+        fill: parent => ({ __parentCategSeqCode: parent?.categSeqCode || null }),
+        placeholder: 'Top-level category (optional)',
       },
       // Product reference sequence (Odoo): products of this category get
       // "<Display Code>/<next number>" as Internal Reference.
       {
         name: 'prefixSequence',
-        label: 'Prefix',
+        label: 'Sequence Prefix',
         type: 'text',
+        required: true,
         placeholder: 'e.g. FLT (max 5)',
         autoCapitalize: 'characters',
       },
@@ -84,13 +121,21 @@ export const ENTITIES = {
         name: 'sequenceCode',
         label: 'Sequence',
         type: 'text',
+        required: true,
         placeholder: 'e.g. 1000 (digits, max 6)',
         // Only the top category holds the counter.
         visibleIf: values => !values.parentId?.id,
       },
-      { name: 'categSeqCode', label: 'Display Code', type: 'text', readOnly: true, placeholder: 'Set after save' },
+      {
+        name: 'categSeqCode',
+        label: 'Display Code',
+        type: 'text',
+        readOnly: true,
+        placeholder: 'Auto Display Code (e.g. FLT/OIL)',
+      },
     ],
   },
+  // code end by jamshed ali
 
   'uom-categories': {
     key: 'uom-categories',
@@ -123,7 +168,10 @@ export const ENTITIES = {
     singular: 'Unit of Measure',
     icon: '⚖️',
     primaryField: 'name',
-    capitalizeLabel: true,
+    // code start by jamshed ali - display UoM names in CAPITAL LETTERS and fetch all 12 UoMs
+    uppercaseLabel: true,
+    defaultParams: { limit: 100 },
+    // code end by jamshed ali
     fields: [
       { name: 'name', label: 'Name', type: 'text', required: true, placeholder: 'e.g. KG', autoCapitalize: 'characters' },
       {
@@ -189,7 +237,8 @@ export const ENTITIES = {
     ],
     fields: [
       // ── Header (above the tabs, like Odoo) ──
-      { name: 'name', label: 'Product Name', type: 'text', required: true },
+      // code start by jamshed ali - Odoo-style Product header & General/Inventory/Accounting sections
+      { name: 'name', label: 'Product Name', type: 'text', large: true, required: true, placeholder: 'e.g. Steel Pipe 20mm' },
       { name: 'canBeSold', label: 'Can be Sold', type: 'boolean', default: true },
       { name: 'canBePurchased', label: 'Can be Purchased', type: 'boolean', default: true },
 
@@ -197,10 +246,11 @@ export const ENTITIES = {
       {
         name: 'type',
         label: 'Product Type',
-        type: 'select',
+        type: 'radio',
         tab: 'general',
+        section: 'Classification',
         options: [
-          { value: 'goods', label: 'Goods (storable)' },
+          { value: 'goods', label: 'Goods (Storable)' },
           { value: 'consumable', label: 'Consumable' },
           { value: 'service', label: 'Service' },
         ],
@@ -212,12 +262,14 @@ export const ENTITIES = {
         type: 'relation',
         relation: 'product-categories',
         tab: 'general',
+        section: 'Classification',
       },
       {
         name: 'sku',
         label: 'Internal Reference',
         type: 'text',
         tab: 'general',
+        section: 'Classification',
         placeholder: 'Blank = auto from category sequence',
       },
       { name: 'barcode', label: 'Barcode', type: 'text', tab: 'general', hidden: true }, // hidden for now
@@ -227,21 +279,13 @@ export const ENTITIES = {
         type: 'relation',
         relation: 'hsn-codes',
         tab: 'general',
+        section: 'Pricing & Tax',
         params: { active: true, strict: true },
         description: 'Taxes are applied automatically from the HSN Master',
         // HSN → taxes in effect today (latest From Date per scope).
         fill: hsn => hsnTaxesForToday(hsn),
       },
-      { name: 'uomId', label: 'Unit of Measure', type: 'relation', relation: 'uoms', required: true, tab: 'general' },
-      {
-        name: 'purchaseUomId',
-        label: 'Purchase UoM',
-        type: 'relation',
-        relation: 'uoms',
-        placeholder: 'Same as Unit of Measure',
-        tab: 'general',
-      },
-      { name: 'salesPrice', label: 'Sales Price', type: 'number', default: 0, tab: 'general' },
+      { name: 'salesPrice', label: 'Sales Price', type: 'number', default: 0, tab: 'general', section: 'Pricing & Tax' },
       {
         name: 'salesTaxIds',
         label: 'Customer Taxes',
@@ -251,8 +295,19 @@ export const ENTITIES = {
         tab: 'general',
         hidden: true, // not shown for now; still filled from the HSN code and saved
       },
-      { name: 'costPrice', label: 'Cost', type: 'number', default: 0, tab: 'general' },
-      { name: 'description', label: 'Internal Notes', type: 'textarea', tab: 'general' },
+      { name: 'costPrice', label: 'Cost', type: 'number', default: 0, tab: 'general', section: 'Pricing & Tax' },
+      { name: 'uomId', label: 'Unit of Measure', type: 'relation', relation: 'uoms', required: true, tab: 'general', section: 'Units of Measure' },
+      {
+        name: 'purchaseUomId',
+        label: 'Purchase UoM',
+        type: 'relation',
+        relation: 'uoms',
+        placeholder: 'Same as Unit of Measure',
+        tab: 'general',
+        section: 'Units of Measure',
+      },
+      { name: 'description', label: 'Internal Notes', type: 'textarea', tab: 'general', section: 'Notes' },
+      // code end by jamshed ali
 
       // ── Sales ──
       {
@@ -332,14 +387,16 @@ export const ENTITIES = {
         hidden: true, // goes with Tracking
         visibleIf: values => !!values.tracking && values.tracking !== 'none',
       },
-      { name: 'weight', label: 'Weight (kg)', type: 'number', tab: 'inventory' },
-      { name: 'volume', label: 'Volume (m³)', type: 'number', tab: 'inventory' },
-      { name: 'saleDelay', label: 'Customer Lead Time (days)', type: 'number', default: 0, tab: 'inventory' },
+      // code start by jamshed ali - Inventory & Accounting section headers on Product form
+      { name: 'weight', label: 'Weight (kg)', type: 'number', tab: 'inventory', section: 'Logistics & Lead Time' },
+      { name: 'volume', label: 'Volume (m³)', type: 'number', tab: 'inventory', section: 'Logistics & Lead Time' },
+      { name: 'saleDelay', label: 'Customer Lead Time (days)', type: 'number', default: 0, tab: 'inventory', section: 'Logistics & Lead Time' },
       {
         name: 'descriptionPicking',
         label: 'Description for Receipts / Deliveries',
         type: 'textarea',
         tab: 'inventory',
+        section: 'Transfer Notes',
       },
 
       // ── Accounting ──
@@ -349,6 +406,7 @@ export const ENTITIES = {
         type: 'relation',
         relation: 'account-accounts',
         tab: 'accounting',
+        section: 'Account Properties',
         placeholder: 'From product category',
       },
       {
@@ -357,8 +415,10 @@ export const ENTITIES = {
         type: 'relation',
         relation: 'account-accounts',
         tab: 'accounting',
+        section: 'Account Properties',
         placeholder: 'From product category',
       },
+      // code end by jamshed ali
     ],
   },
 
@@ -370,6 +430,7 @@ export const ENTITIES = {
     icon: '👥',
     primaryField: 'name',
     secondaryField: 'email',
+    tabs: PARTNER_TABS,
     fields: null, // filled in below
   },
 
@@ -383,6 +444,7 @@ export const ENTITIES = {
     icon: '🧑‍💼',
     primaryField: 'name',
     secondaryField: 'email',
+    tabs: PARTNER_TABS,
     fields: null, // filled in below (shared with vendors)
   },
 
@@ -396,6 +458,7 @@ export const ENTITIES = {
     icon: '🚚',
     primaryField: 'name',
     secondaryField: 'email',
+    tabs: PARTNER_TABS,
     fields: null,
   },
 
@@ -409,9 +472,11 @@ export const ENTITIES = {
     secondaryField: 'code',
     fields: [
       { name: 'name', label: 'Name', type: 'text', required: true },
-      { name: 'code', label: 'Code', type: 'text', required: true, placeholder: 'e.g. WH1' },
-      { name: 'address', label: 'Address', type: 'text' },
-      ...addressGeoFields({ defaultCountry: 'India' }),
+      { name: 'code', label: 'Code', type: 'text', required: true, placeholder: 'e.g. WH' },
+      // code start by jamshed ali - strict address required on Warehouse form
+      { name: 'address', label: 'Address', type: 'text', required: true, placeholder: 'Street / Building address' },
+      ...addressGeoFields({ defaultCountry: 'India', required: true }),
+      // code end by jamshed ali
       { name: 'phone', label: 'Phone', type: 'text' },
     ],
   },
@@ -508,6 +573,18 @@ export const ENTITIES = {
     icon: '🧾',
     primaryField: 'name',
     secondaryField: 'amount',
+    // code start by jamshed ali - fetch all 30 taxes at once and show Scope, Amount, Group, Income & Tax Account
+    defaultParams: { limit: 100 },
+    listSubtitle: tax => {
+      const scopeMap = { sale: 'Sales', purchase: 'Purchase', none: 'None' };
+      const scope = scopeMap[tax?.typeTaxUse] || tax?.typeTaxUse || '';
+      const amt = tax?.amount != null ? `${Number(tax.amount)}%` : '';
+      const grp = tax?.taxGroup || '';
+      const inc = tax?.incomeAccount?.name || '';
+      const acc = tax?.taxAccount?.name || '';
+      return [scope, amt, grp, inc, acc].filter(Boolean).join(' • ');
+    },
+    // code end by jamshed ali
     // Sale and purchase taxes often share a name ("GST 18%"); show which one it is in pickers.
     labelSuffix: tax =>
       ({ sale: 'Sale', purchase: 'Purchase', none: 'None' })[tax?.typeTaxUse] || null,
@@ -572,6 +649,7 @@ export const ENTITIES = {
       },
 
       // ── Advanced Options tab ──
+      // code start by jamshed ali - removed tags, code, priceIncluded, sequence & description from Taxes form
       {
         name: 'taxGroup',
         label: 'Tax Group',
@@ -591,11 +669,7 @@ export const ENTITIES = {
           { value: 'Nil Rated', label: 'Nil Rated' },
         ],
       },
-      { name: 'tags', label: 'Tags', type: 'text-array', tab: 'advanced', default: [] },
-      { name: 'code', label: 'Code', type: 'text', tab: 'advanced' },
-      { name: 'priceIncluded', label: 'Included in Price', type: 'boolean', default: false, tab: 'advanced' },
-      { name: 'sequence', label: 'Sequence', type: 'number', default: 10, tab: 'advanced' },
-      { name: 'description', label: 'Label on Invoices', type: 'textarea', tab: 'advanced' },
+      // code end by jamshed ali
     ],
   },
 
@@ -608,6 +682,7 @@ export const ENTITIES = {
     subtitle: 'HSN / SAC codes with their taxes',
     primaryField: 'code',
     secondaryField: 'description',
+    defaultParams: { limit: 100 },
     sendNullWhenCleared: true,
     tabs: [{ key: 'taxDetails', label: 'Tax Details' }],
     fields: [
@@ -666,19 +741,22 @@ export const ENTITIES = {
             ],
           },
           { name: 'fromDate', label: 'From Date', type: 'date', default: todayIso },
-          { name: 'toDate', label: 'To Date', type: 'date', description: 'Empty = open ended' },
-          { name: 'updateDate', label: 'Update Date', type: 'date', readOnly: true, default: todayIso },
-          { name: 'incomeAccountId', label: 'Income Account', type: 'relation', relation: 'account-accounts' },
+          // code start by jamshed ali - hide To Date, Update Date, Account & In-active From fields on HSN UI
+          { name: 'toDate', label: 'To Date', type: 'date', description: 'Empty = open ended', hidden: true },
+          { name: 'updateDate', label: 'Update Date', type: 'date', readOnly: true, default: todayIso, hidden: true },
+          { name: 'incomeAccountId', label: 'Income Account', type: 'relation', relation: 'account-accounts', hidden: true },
           {
             name: 'incomeExportAccountId',
             label: 'Income Account Export',
             type: 'relation',
             relation: 'account-accounts',
             description: 'Used for Export / LUT invoices',
+            hidden: true,
           },
-          { name: 'expenseAccountId', label: 'Expense Account', type: 'relation', relation: 'account-accounts' },
+          { name: 'expenseAccountId', label: 'Expense Account', type: 'relation', relation: 'account-accounts', hidden: true },
           { name: 'active', label: 'Active', type: 'boolean', default: true },
-          { name: 'inactiveFrom', label: 'In-active From', type: 'date', description: 'Set when Active is off (defaults to today)' },
+          { name: 'inactiveFrom', label: 'In-active From', type: 'date', description: 'Set when Active is off (defaults to today)', hidden: true },
+          // code end by jamshed ali
         ],
       },
     ],
@@ -800,53 +878,6 @@ export const ENTITIES = {
       { name: 'phone', label: 'Phone', type: 'text' },
     ],
   },
-  'account-types': {
-    key: 'account-types',
-    endpoint: '/account-types',
-    title: 'Account Types',
-    singular: 'Account Type',
-    icon: '🏷️',
-    primaryField: 'name',
-    secondaryField: 'type',
-    fields: [
-      { name: 'name', label: 'Type Name', type: 'text', required: true, placeholder: 'e.g. Asset, Liability, Income, Expense, Receivable' },
-      {
-        name: 'internalGroup',
-        label: 'Primary Head (Internal Group)',
-        type: 'select',
-        required: true,
-        options: [
-          { value: 'asset', label: 'Asset (Primary)' },
-          { value: 'liability', label: 'Liability (Primary)' },
-          { value: 'income', label: 'Income (Primary)' },
-          { value: 'expense', label: 'Expense (Primary)' },
-          { value: 'equity', label: 'Equity' },
-          { value: 'off_balance', label: 'Off-Balance Sheet' },
-        ],
-        default: 'asset',
-      },
-      {
-        name: 'type',
-        label: 'Type Category',
-        type: 'select',
-        required: true,
-        options: [
-          { value: 'regular', label: 'Regular' },
-          { value: 'receivable', label: 'Receivable' },
-          { value: 'payable', label: 'Payable' },
-          { value: 'liquidity', label: 'Liquidity' },
-        ],
-        default: 'regular',
-      },
-      {
-        name: 'includeInitialBalance',
-        label: 'Include Initial Balance',
-        type: 'boolean',
-        default: true,
-      },
-      { name: 'notes', label: 'Notes', type: 'textarea', placeholder: 'Optional description or notes' },
-    ],
-  },
 
   'account-groups': {
     key: 'account-groups',
@@ -855,24 +886,54 @@ export const ENTITIES = {
     singular: 'Account Group',
     icon: '🗂️',
     primaryField: 'name',
-    secondaryField: 'codePrefix',
+    // code start by jamshed ali - remove codePrefix & accountTypeId; use Nature + Type (Primary -> Parent Group None)
+    secondaryField: 'nature',
+    hideCodeInLabel: true,
     fields: [
       { name: 'name', label: 'Group Name', type: 'text', required: true, placeholder: 'e.g. Current Assets, Current Liabilities' },
-      { name: 'codePrefix', label: 'Code Prefix', type: 'text', required: true, placeholder: 'e.g. 10, 11, 20' },
       {
-        name: 'accountTypeId',
-        label: 'Account Type',
-        type: 'relation',
-        relation: 'account-types',
+        name: 'nature',
+        label: 'Nature',
+        type: 'select',
+        required: true,
+        options: [
+          { value: 'income', label: 'Income' },
+          { value: 'expense', label: 'Expense' },
+          { value: 'liabilities', label: 'Liabilities' },
+          { value: 'assets', label: 'Assets' },
+        ],
+        default: 'assets',
+      },
+      {
+        name: 'groupType',
+        label: 'Type',
+        type: 'radio',
+        required: true,
+        options: [
+          { value: 'primary', label: 'Primary' },
+          { value: 'sub', label: 'Sub-Group' },
+        ],
+        default: 'primary',
+      },
+      {
+        name: 'parentNoneDisplay',
+        label: 'Parent Group',
+        type: 'text',
+        readOnly: true,
+        default: 'None',
+        visibleIf: values => (values.groupType ?? 'primary') === 'primary',
       },
       {
         name: 'parentId',
         label: 'Parent Group',
         type: 'relation',
         relation: 'account-groups',
-        placeholder: 'Select parent group (optional)',
+        placeholder: 'Select parent group',
+        required: true,
+        visibleIf: values => values.groupType === 'sub',
       },
     ],
+    // code end by jamshed ali
   },
 
   'account-accounts': {
@@ -883,22 +944,19 @@ export const ENTITIES = {
     icon: '📚',
     primaryField: 'name',
     secondaryField: 'code',
+    defaultParams: { limit: 100 },
     fields: [
       { name: 'code', label: 'Account Code', type: 'text', required: true, placeholder: 'e.g. 101000' },
       { name: 'name', label: 'Account Name', type: 'text', required: true, placeholder: 'e.g. Bank Current Account' },
-      {
-        name: 'accountTypeId',
-        label: 'Account Type',
-        type: 'relation',
-        relation: 'account-types',
-        required: true,
-      },
+      // code start by jamshed ali - require Account Group instead of removed Account Type
       {
         name: 'groupId',
         label: 'Account Group',
         type: 'relation',
         relation: 'account-groups',
+        required: true,
       },
+      // code end by jamshed ali
       {
         name: 'currency',
         label: 'Currency',
@@ -1014,33 +1072,43 @@ export const ENTITIES = {
 // Aliases for singular keys so getEntity('account-account') always works
 ENTITIES['account-account'] = ENTITIES['account-accounts'];
 ENTITIES['account-group'] = ENTITIES['account-groups'];
-ENTITIES['account-type'] = ENTITIES['account-types'];
 ENTITIES['account-journal'] = ENTITIES['account-journals'];
 ENTITIES['bank-account'] = ENTITIES['bank-accounts'];
 ENTITIES['partner'] = ENTITIES['partners'];
 ENTITIES['customer'] = ENTITIES['customers'];
 ENTITIES['vendor'] = ENTITIES['vendors'];
 
-// Partners, Customers & Vendors share the same comprehensive partner field-set.
+// Partners, Customers & Vendors share the same Odoo-style partner field-set & notebook tabs.
 const PARTNER_FIELDS = [
-  // 1. Identification & Type
-  {
-    name: 'name',
-    label: 'Partner / Company Name',
-    type: 'text',
-    required: true,
-    placeholder: 'e.g. Acme Corp or John Doe',
-  },
+  // ── Odoo Sheet Header (above the notebook tabs) ──
   {
     name: 'companyType',
-    label: 'Company Type',
-    type: 'select',
+    label: 'Partner Type',
+    type: 'radio',
+    hideLabel: true,
     required: true,
     options: [
       { value: 'company', label: 'Company' },
       { value: 'individual', label: 'Individual' },
     ],
     default: 'company',
+  },
+  {
+    name: 'name',
+    label: 'Name',
+    type: 'text',
+    large: true,
+    required: true,
+    placeholder: 'e.g. Acme Corp or John Doe',
+  },
+  {
+    name: 'parentId',
+    label: 'Company',
+    type: 'relation',
+    relation: 'customers',
+    params: { companyType: 'company', strict: true },
+    placeholder: 'Select parent company for this individual...',
+    description: 'Accounting settings are inherited from the parent company',
   },
   {
     name: 'companyStructure',
@@ -1056,42 +1124,88 @@ const PARTNER_FIELDS = [
     ],
     default: 'pvt_ltd',
   },
-  {
-    name: 'parentId',
-    label: 'Company',
-    type: 'relation',
-    relation: 'customers',
-    params: { companyType: 'company', strict: true },
-    placeholder: 'Select company for this individual...',
-    description: 'Select the company this individual contact belongs to',
-  },
-  {
-    name: 'isCustomer',
-    label: 'Is a Customer',
-    type: 'boolean',
-    default: false,
-    description: 'Check if this partner purchases products/services',
-  },
-  {
-    name: 'isVendor',
-    label: 'Is a Vendor',
-    type: 'boolean',
-    default: false,
-    description: 'Check if this partner supplies goods/services',
-  },
 
-  // 2. Tax & Compliance (GSTIN & PAN)
+  // ── Tab 1: Contacts & Addresses ──
+  {
+    name: 'street',
+    label: 'Street',
+    type: 'text',
+    required: true,
+    tab: 'contacts',
+    section: 'Address',
+    placeholder: 'Street...',
+  },
+  {
+    name: 'street2',
+    label: 'Street 2',
+    type: 'text',
+    tab: 'contacts',
+    section: 'Address',
+    placeholder: 'Street 2...',
+  },
+  ...addressGeoFields({ defaultCountry: 'India', required: true }).map(f => ({
+    ...f,
+    tab: 'contacts',
+    section: 'Address',
+  })),
+  {
+    name: 'zip',
+    label: 'PIN / Postal Code',
+    type: 'text',
+    required: true,
+    tab: 'contacts',
+    section: 'Address',
+    placeholder: 'ZIP / PIN Code',
+  },
+  {
+    name: 'phone',
+    label: 'Phone',
+    type: 'text',
+    tab: 'contacts',
+    section: 'Contact Details',
+    placeholder: 'e.g. +91 22 1234 5678',
+  },
+  {
+    name: 'mobile',
+    label: 'Mobile',
+    type: 'text',
+    tab: 'contacts',
+    section: 'Contact Details',
+    placeholder: 'e.g. +91 9876543210',
+  },
+  {
+    name: 'email',
+    label: 'Email',
+    type: 'text',
+    tab: 'contacts',
+    section: 'Contact Details',
+    autoCapitalize: 'none',
+    placeholder: 'e.g. contact@example.com',
+  },
+  {
+    name: 'website',
+    label: 'Website',
+    type: 'text',
+    tab: 'contacts',
+    section: 'Contact Details',
+    autoCapitalize: 'none',
+    placeholder: 'e.g. https://www.example.com',
+  },
   {
     name: 'hasGstin',
     label: 'GST Registered?',
     type: 'boolean',
     default: false,
+    tab: 'contacts',
+    section: 'Tax & GSTIN',
     description: 'Toggle if business has GST registration',
   },
   {
     name: 'gstin',
-    label: 'GSTIN Number',
+    label: 'GSTIN',
     type: 'text',
+    tab: 'contacts',
+    section: 'Tax & GSTIN',
     placeholder: 'e.g. 27AAAAA0000A1Z5 (15 digits)',
     autoCapitalize: 'characters',
     description: 'First 2 digits = state code: decides CGST+SGST (same state) or IGST',
@@ -1101,6 +1215,8 @@ const PARTNER_FIELDS = [
     label: 'SEZ Customer',
     type: 'boolean',
     default: false,
+    tab: 'contacts',
+    section: 'Tax & GSTIN',
     description: 'Special Economic Zone: GSTR-1 8A, e-invoice SEZWP / SEZWOP',
   },
   {
@@ -1108,28 +1224,55 @@ const PARTNER_FIELDS = [
     label: 'Has PAN?',
     type: 'boolean',
     default: false,
+    tab: 'contacts',
+    section: 'Tax & GSTIN',
     description: 'Toggle if PAN is available',
   },
   {
     name: 'pan',
     label: 'PAN Number',
     type: 'text',
+    tab: 'contacts',
+    section: 'Tax & GSTIN',
+    autoCapitalize: 'characters',
     placeholder: 'e.g. ABCDE1234F (10 digits)',
   },
 
-  // 3. Warehouse & Stock Locations
-  // {
-  //   name: 'warehouseId',
-  //   label: 'Default Warehouse',
-  //   type: 'relation',
-  //   relation: 'warehouses',
-  // },
+  // ── Tab 2: Sales & Purchases ──
+  {
+    name: 'isCustomer',
+    label: 'Is a Customer',
+    type: 'boolean',
+    default: false,
+    tab: 'sales_purchase',
+    section: 'Sales',
+    description: 'Check if this partner purchases products/services',
+  },
+  {
+    name: 'pricelistId',
+    label: 'Pricelist',
+    type: 'relation',
+    relation: 'pricelists',
+    tab: 'sales_purchase',
+    section: 'Sales',
+  },
   {
     name: 'customerLocationId',
     label: 'Customer Location (Drop-off)',
     type: 'relation',
     relation: 'locations',
     params: { usage: 'customer' },
+    tab: 'sales_purchase',
+    section: 'Sales',
+  },
+  {
+    name: 'isVendor',
+    label: 'Is a Vendor',
+    type: 'boolean',
+    default: false,
+    tab: 'sales_purchase',
+    section: 'Purchase',
+    description: 'Check if this partner supplies goods/services',
   },
   {
     name: 'vendorLocationId',
@@ -1137,15 +1280,20 @@ const PARTNER_FIELDS = [
     type: 'relation',
     relation: 'locations',
     params: { usage: 'vendor' },
+    tab: 'sales_purchase',
+    section: 'Purchase',
   },
 
-  // 4. Invoicing & Accounting
+  // ── Tab 3: Invoicing ──
   {
     name: 'accountReceivableId',
     label: 'Account Receivable',
     type: 'relation',
     relation: 'account-accounts',
     params: { type: 'receivable' },
+    tab: 'accounting',
+    section: 'Accounting Entries',
+    placeholder: 'Auto-created on save (Sundry Debtor 100xxx)',
   },
   {
     name: 'accountPayableId',
@@ -1153,18 +1301,17 @@ const PARTNER_FIELDS = [
     type: 'relation',
     relation: 'account-accounts',
     params: { type: 'payable' },
+    tab: 'accounting',
+    section: 'Accounting Entries',
+    placeholder: 'Auto-created on save (Sundry Creditor 200xxx)',
   },
   {
     name: 'paymentTermId',
-    label: 'Payment Term',
+    label: 'Payment Terms',
     type: 'relation',
     relation: 'payment-terms',
-  },
-  {
-    name: 'pricelistId',
-    label: 'Pricelist',
-    type: 'relation',
-    relation: 'pricelists',
+    tab: 'accounting',
+    section: 'Payment & Currency',
   },
   {
     name: 'currency',
@@ -1172,38 +1319,18 @@ const PARTNER_FIELDS = [
     type: 'geo',
     geo: 'currency',
     default: 'INR',
+    tab: 'accounting',
+    section: 'Payment & Currency',
   },
 
-  // 5. Contact & Address Details
+  // ── Tab 4: Internal Notes ──
   {
-    name: 'email',
-    label: 'Email',
-    type: 'text',
-    placeholder: 'e.g. contact@example.com',
+    name: 'notes',
+    label: 'Internal Notes',
+    type: 'textarea',
+    tab: 'notes',
+    placeholder: 'Internal note...',
   },
-  {
-    name: 'phone',
-    label: 'Phone',
-    type: 'text',
-    placeholder: 'e.g. +91 9876543210',
-  },
-  {
-    name: 'mobile',
-    label: 'Mobile',
-    type: 'text',
-    placeholder: 'e.g. +91 9876543211',
-  },
-  {
-    name: 'website',
-    label: 'Website',
-    type: 'text',
-    placeholder: 'e.g. https://www.example.com',
-  },
-  { name: 'street', label: 'Street', type: 'text' },
-  { name: 'street2', label: 'Street 2', type: 'text' },
-  ...addressGeoFields({ defaultCountry: 'India' }),
-  { name: 'zip', label: 'PIN / Postal Code', type: 'text' },
-  { name: 'notes', label: 'Internal Notes', type: 'textarea' },
 ];
 
 ENTITIES.partners.fields = PARTNER_FIELDS;
@@ -1242,7 +1369,6 @@ export const ACCOUNTING_MENU = [
   'account-journals',
   'account-accounts',
   'account-groups',
-  'account-types',
   'taxes',
   'hsn-codes',
   'payment-terms',

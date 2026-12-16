@@ -23,4 +23,7 @@ export const navigationScreen = {
   TALLY_EXPORT_HISTORY: 'TallyExportHistory',
   GST_SETTINGS: 'GstSettings',
   GST_REPORT: 'GstReport',
+  // code start by jamshed ali - Company settings screen route
+  COMPANY_SETTINGS: 'CompanySettings',
+  // code end by jamshed ali
 };

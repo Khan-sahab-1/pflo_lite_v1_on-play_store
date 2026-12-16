@@ -104,7 +104,11 @@ export default function PickerModal({
             record.name ||
             record.id;
           const prefix = entity.hideCodeInLabel ? null : record.code || record.codePrefix;
-          const shownName = entity.capitalizeLabel ? capitalizeWords(baseName) : baseName;
+          const shownName = entity.uppercaseLabel
+            ? String(baseName).toUpperCase()
+            : entity.capitalizeLabel
+              ? capitalizeWords(baseName)
+              : baseName;
           // Skip the "[code]" prefix when the name already starts with it (e.g. UQC "BAG-BAGS").
           const hasPrefix = prefix && !String(baseName).toUpperCase().startsWith(String(prefix).toUpperCase());
           const base = hasPrefix ? `[${prefix}] ${shownName}` : shownName;

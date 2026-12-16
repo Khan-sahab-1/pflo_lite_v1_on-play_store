@@ -48,6 +48,50 @@ export const tallyApi = {
     };
   },
 
+  // code start by jamshed ali - Accounting Masters (Account Groups -> Ledgers) Tally validate & export API
+  validateAccountMasters: async (options = {}) => {
+    const { data } = await client.get('/tally/validate/account-masters', { params: exportParams(options) });
+    return data;
+  },
+
+  exportAccountMasters: async (options = {}) => {
+    const response = await client.post('/tally/export/account-masters', {}, {
+      params: exportParams(options),
+      responseType: 'text',
+      transformResponse: body => body,
+      timeout: 60000,
+    });
+    const disposition = response.headers?.['content-disposition'] || '';
+    const fileName = /filename="([^"]+)"/.exec(disposition)?.[1] || 'tally-account-masters.xml';
+    return {
+      xml: typeof response.data === 'string' ? response.data : String(response.data ?? ''),
+      runId: response.headers?.['x-tally-export-run-id'] || null,
+      fileName,
+    };
+  },
+
+  validateVouchers: async (options = {}) => {
+    const { data } = await client.get('/tally/validate/vouchers', { params: exportParams(options) });
+    return data;
+  },
+
+  exportVouchers: async (options = {}) => {
+    const response = await client.post('/tally/export/vouchers', {}, {
+      params: exportParams(options),
+      responseType: 'text',
+      transformResponse: body => body,
+      timeout: 60000,
+    });
+    const disposition = response.headers?.['content-disposition'] || '';
+    const fileName = /filename="([^"]+)"/.exec(disposition)?.[1] || 'tally-vouchers.xml';
+    return {
+      xml: typeof response.data === 'string' ? response.data : String(response.data ?? ''),
+      runId: response.headers?.['x-tally-export-run-id'] || null,
+      fileName,
+    };
+  },
+  // code end by jamshed ali
+
   listExports: async ({ page = 1, limit = 20 } = {}) => {
     const { data } = await client.get('/tally/exports', { params: { page, limit } });
     return data; // { data, total, page, limit, totalPages }

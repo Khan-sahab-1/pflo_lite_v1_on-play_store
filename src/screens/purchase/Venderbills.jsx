@@ -45,6 +45,15 @@ export default function Venderbills() {
   const navigation = useNavigation();
   const route = useRoute();
   const [mode, setMode] = useState(route?.params?.mode === 'debit' ? 'debit' : 'bills');
+
+  // code start by jamshed ali - sync mode when navigated with { mode: 'debit' | 'bills' }
+  useEffect(() => {
+    if (route?.params?.mode === 'debit' || route?.params?.mode === 'bills') {
+      setMode(route.params.mode);
+      setActiveTab('all');
+    }
+  }, [route?.params?.mode]);
+  // code end by jamshed ali
   const isDebitMode = mode === 'debit';
   const TABS = isDebitMode ? DEBIT_TABS : BILL_TABS;
 
@@ -246,9 +255,9 @@ export default function Venderbills() {
           <Text style={styles.actionText}>
             {isDebitNote(item)
               ? item.state === 'draft'
-                ? `✏️ Draft Debit Note${item.debitNoteType === 'value_wise' ? ' · Value Wise' : item.debitNoteType === 'product_wise' ? ' · Product Wise' : ''} (Tap to edit / confirm) →`
+                ? `✏️ Draft Debit Note${item.debitNoteType === 'value_wise' ? ' · Value Wise' : item.debitNoteType === 'product_wise' ? ' · Product Wise' : ''} (Tap to edit / validate) →`
                 : item.state === 'confirm'
-                ? '🚚 Confirmed · Dispatch created (Tap to validate) →'
+                ? '✓ Confirmed (Tap to validate) →'
                 : 'View Debit Note & Ledger →'
               : 'View Bill & Double-Entry Ledger →'}
           </Text>
@@ -277,18 +286,21 @@ export default function Venderbills() {
               </TouchableOpacity>
             )}
           </View>
-          {!isDebitMode && (
-            <TouchableOpacity
-              style={styles.directCreateBtn}
-              activeOpacity={0.85}
-              onPress={() =>
-                navigation.navigate(navigationScreen.VENDOR_BILL_DETAIL, {
-                  isNew: true,
-                })
-              }>
-              <Text style={styles.directCreateBtnText}>+ Create Bill</Text>
-            </TouchableOpacity>
-          )}
+          {/* code start by jamshed ali - direct Create Debit Note / Bill button (Odoo style) */}
+          <TouchableOpacity
+            style={styles.directCreateBtn}
+            activeOpacity={0.85}
+            onPress={() =>
+              navigation.navigate(navigationScreen.VENDOR_BILL_DETAIL, {
+                isNew: true,
+                ...(isDebitMode ? { isDebitNote: true, moveType: 'in_refund' } : {}),
+              })
+            }>
+            <Text style={styles.directCreateBtnText}>
+              {isDebitMode ? '+ Create Debit Note' : '+ Create Bill'}
+            </Text>
+          </TouchableOpacity>
+          {/* code end by jamshed ali */}
         </View>
 
         {/* Vendor Bills | Debit Notes */}
@@ -377,20 +389,21 @@ export default function Venderbills() {
                 {searchQuery
                   ? 'No documents match your search criteria.'
                   : isDebitMode
-                  ? 'Open a validated vendor bill and tap "Add Debit Note" to create one.'
+                  ? 'Create a debit note directly, or open a validated vendor bill and tap "Add Debit Note".'
                   : 'Create a vendor bill directly, or approve a Purchase Order.'}
               </Text>
-              {!isDebitMode && (
-                <TouchableOpacity
-                  style={styles.emptyBtn}
-                  onPress={() =>
-                    navigation.navigate(navigationScreen.VENDOR_BILL_DETAIL, {
-                      isNew: true,
-                    })
-                  }>
-                  <Text style={styles.emptyBtnText}>+ Create Bill</Text>
-                </TouchableOpacity>
-              )}
+              <TouchableOpacity
+                style={styles.emptyBtn}
+                onPress={() =>
+                  navigation.navigate(navigationScreen.VENDOR_BILL_DETAIL, {
+                    isNew: true,
+                    ...(isDebitMode ? { isDebitNote: true, moveType: 'in_refund' } : {}),
+                  })
+                }>
+                <Text style={styles.emptyBtnText}>
+                  {isDebitMode ? '+ Create Debit Note' : '+ Create Bill'}
+                </Text>
+              </TouchableOpacity>
             </View>
           }
         />

@@ -80,9 +80,15 @@ export default function ChartOfAccountsScreen({ navigation }) {
   }, [navigation, fetchAccounts]);
 
   const getInternalGroup = (acc) => {
-    if (acc.accountType?.internalGroup) {
-      return String(acc.accountType.internalGroup).toUpperCase();
+    // code start by jamshed ali - derive internal group from Account Group nature or internal account type
+    if (acc.group?.nature) {
+      const n = String(acc.group.nature).toLowerCase();
+      if (n === 'income') return 'INCOME';
+      if (n === 'expense') return 'EXPENSE';
+      if (n === 'liabilities') return 'LIABILITY';
+      if (n === 'assets') return 'ASSET';
     }
+    // code end by jamshed ali
     const t = String(acc.type || '').toLowerCase();
     if (['receivable', 'liquidity', 'bank', 'cash', 'current_assets', 'asset'].includes(t)) {
       return 'ASSET';
@@ -121,7 +127,7 @@ export default function ChartOfAccountsScreen({ navigation }) {
         const codeMatch = String(acc.code || '').toLowerCase().includes(query);
         const nameMatch = String(acc.name || '').toLowerCase().includes(query);
         const groupMatch = String(acc.group?.name || '').toLowerCase().includes(query);
-        const typeMatch = String(acc.accountType?.name || '').toLowerCase().includes(query);
+        const typeMatch = String(acc.group?.nature || acc.type || '').toLowerCase().includes(query);
         return codeMatch || nameMatch || groupMatch || typeMatch;
       }
       return true;
@@ -270,7 +276,7 @@ export default function ChartOfAccountsScreen({ navigation }) {
 
             {section.items.map((acc) => {
               const primaryGroup = getInternalGroup(acc);
-              const typeName = acc.accountType?.name || acc.type || 'Standard';
+              const typeName = acc.group?.name || acc.type || 'Standard';
               return (
                 <TouchableOpacity
                   key={acc.id}

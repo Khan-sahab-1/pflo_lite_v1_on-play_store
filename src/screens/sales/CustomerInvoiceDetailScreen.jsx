@@ -114,8 +114,8 @@ function headerFieldsFromInvoice(b) {
     paymentTermName: b?.paymentTerm?.name || '',
     paymentTerm: b?.paymentTerm || null,
     currency: b?.currency || 'INR',
-    // Credit note (Odoo crm_extension)
-    creditNoteType: b?.creditNoteType || null,
+    // Credit note (Odoo crm_extension) - code by jamshed ali: default to product_wise (value_wise commented out for now)
+    creditNoteType: 'product_wise',
     customerDebitNoteRefNo: b?.customerDebitNoteRefNo || '',
     customerDebitDate: b?.customerDebitDate ? String(b.customerDebitDate).slice(0, 10) : '',
     // GST: LUT / export without payment of tax
@@ -145,6 +145,9 @@ export default function CustomerInvoiceDetailScreen({ route, navigation }) {
   const initialInvoice = route?.params?.invoice || route?.params?.bill;
   const invoiceId = route?.params?.invoiceId || route?.params?.billId || initialInvoice?.id;
   const isCreateMode = Boolean(route?.params?.isNew) || (!invoiceId && !initialInvoice);
+  // code start by jamshed ali - direct Credit Note creation flag from route params
+  const isNewCreditNote = Boolean(route?.params?.isCreditNote || route?.params?.moveType === 'out_refund');
+  // code end by jamshed ali
 
   const [bill, setBill] = useState(initialInvoice || null);
   const [loading, setLoading] = useState(!initialInvoice && !isCreateMode);
@@ -372,7 +375,8 @@ export default function CustomerInvoiceDetailScreen({ route, navigation }) {
     sourceDocument: editForm.sourceDocument,
     notes: editForm.notes,
     // Credit note fields (ignored by the server on invoices)
-    creditNoteType: editForm.creditNoteType || null,
+    ...(isCreditNote && !bill?.id ? { moveType: 'out_refund' } : {}),
+    creditNoteType: isCreditNote ? (editForm.creditNoteType || 'product_wise') : null,
     customerDebitNoteRefNo: editForm.customerDebitNoteRefNo || '',
     customerDebitDate: editForm.customerDebitDate || null,
     lutApplied: Boolean(editForm.lutApplied),
@@ -424,8 +428,42 @@ export default function CustomerInvoiceDetailScreen({ route, navigation }) {
     setDatePickerVisibility(true);
   };
 
+  const refreshLinesTaxesFor = (customerId, billDate, linesSnapshot) => {
+    // code start by jamshed ali - refresh HSN + state taxes on customer or billDate change
+    (linesSnapshot || []).forEach((l, idx) => {
+      if (!l.productId || l.isDownPayment) return;
+      productTaxesApi
+        .get(l.productId, billDate, customerId)
+        .then(taxRes => {
+          if (!taxRes || !Array.isArray(taxRes.saleTaxes)) return;
+          const resolvedHsnCode =
+            typeof taxRes.hsnCode === 'object' ? taxRes.hsnCode?.code || null : taxRes.hsnCode || null;
+          setEditForm(prev => {
+            if (prev.customerId !== customerId || prev.billDate !== billDate) return prev;
+            return {
+              ...prev,
+              lines: prev.lines.map((line, i) => {
+                if (i !== idx || line.productId !== l.productId) return line;
+                const next = {
+                  ...line,
+                  hsnCode: resolvedHsnCode || line.hsnCode,
+                  ...lineTaxState(taxRes.saleTaxes),
+                  dirty: true,
+                };
+                return { ...next, ...computeLineAmounts(next) };
+              }),
+            };
+          });
+        })
+        .catch(() => {});
+    });
+    // code end by jamshed ali
+  };
+
   const handleConfirmDate = date => {
     const formatted = date.toISOString().split('T')[0];
+    const customerIdSnapshot = editForm.customerId;
+    const linesSnapshot = editForm.lines || [];
     setEditForm(prev => {
       const next = { ...prev, [activeDateField]: formatted };
       // Odoo: with payment terms the due date follows the invoice date.
@@ -434,6 +472,9 @@ export default function CustomerInvoiceDetailScreen({ route, navigation }) {
       }
       return next;
     });
+    if (activeDateField === 'billDate') {
+      refreshLinesTaxesFor(customerIdSnapshot, formatted, linesSnapshot);
+    }
     setDatePickerVisibility(false);
   };
 
@@ -479,17 +520,20 @@ export default function CustomerInvoiceDetailScreen({ route, navigation }) {
         }),
       }));
       productTaxesApi
-        .get(id, editForm.billDate, editForm.customerId)
+        .get(id, editForm.billDate || undefined, editForm.customerId || undefined)
         .then(taxRes => {
           if (!taxRes) return;
+          if (taxRes.saleNote) Alert.alert('GST', taxRes.saleNote);
           const resolvedTaxes = Array.isArray(taxRes.saleTaxes) ? taxRes.saleTaxes : fallbackTaxes;
+          const resolvedHsnCode =
+            typeof taxRes.hsnCode === 'object' ? taxRes.hsnCode?.code || null : taxRes.hsnCode || null;
           setEditForm(prev => ({
             ...prev,
             lines: prev.lines.map((l, i) => {
               if (i !== lineIndex || l.productId !== id) return l;
               const next = {
                 ...l,
-                hsnCode: taxRes.hsnCode || l.hsnCode,
+                hsnCode: resolvedHsnCode || l.hsnCode,
                 ...lineTaxState(resolvedTaxes),
                 dirty: true,
               };
@@ -524,26 +568,7 @@ export default function CustomerInvoiceDetailScreen({ route, navigation }) {
         ...(term ? { paymentTermId: term.id, paymentTermName: term.name } : {}),
       }));
       // Re-resolve GST taxes for selected products when customer changes (intra vs inter-state).
-      linesSnapshot.forEach((l, idx) => {
-        if (!l.productId || l.isDownPayment) return;
-        productTaxesApi
-          .get(l.productId, editForm.billDate, id)
-          .then(taxRes => {
-            if (!taxRes || !Array.isArray(taxRes.saleTaxes)) return;
-            setEditForm(prev => {
-              if (prev.customerId !== id) return prev;
-              return {
-                ...prev,
-                lines: prev.lines.map((line, i) => {
-                  if (i !== idx || line.productId !== l.productId) return line;
-                  const next = { ...line, ...lineTaxState(taxRes.saleTaxes), dirty: true };
-                  return { ...next, ...computeLineAmounts(next) };
-                }),
-              };
-            });
-          })
-          .catch(() => {});
-      });
+      refreshLinesTaxesFor(id, editForm.billDate, linesSnapshot);
       // The customer list doesn't include the term's installments: load them for the due date.
       if (term?.id) {
         paymentTermsApi
@@ -622,7 +647,12 @@ export default function CustomerInvoiceDetailScreen({ route, navigation }) {
         populateFormFromInvoice(created);
         setPaymentAmount(String(created.residualAmount ?? created.amountTotal ?? 0));
         navigation.setParams({ invoiceId: created.id, invoice: created, isNew: false });
-        Alert.alert('Invoice Created', 'Customer invoice has been saved as Draft.');
+        Alert.alert(
+          isCreditNote ? 'Credit Note Created' : 'Invoice Created',
+          isCreditNote
+            ? 'Customer credit note has been saved as Draft.'
+            : 'Customer invoice has been saved as Draft.',
+        );
       } else {
         const updated = await customerInvoicesApi.update(bill.id, buildSavePayload());
         setBill(updated);
@@ -642,17 +672,23 @@ export default function CustomerInvoiceDetailScreen({ route, navigation }) {
 
   // Action 1: Validate Bill (action_invoice_open)
   const handleValidateBill = async () => {
+    // code start by jamshed ali - default creditNoteType to product_wise when validating (also covers direct Credit Note create)
     const refundDoc =
-      bill?.moveType === 'out_refund' || /^(RINV|CN)\//.test(String(bill?.invoiceNumber || ''));
-    if (refundDoc && !editForm.creditNoteType) {
-      Alert.alert('Type required', 'Select the credit note Type (Product Wise / Value Wise) first.');
-      return;
-    }
+      isNewCreditNote ||
+      bill?.moveType === 'out_refund' ||
+      /^(RINV|CN)\//.test(String(bill?.invoiceNumber || ''));
+    // if (refundDoc && !editForm.creditNoteType) {
+    //   Alert.alert('Type required', 'Select the credit note Type (Product Wise / Value Wise) first.');
+    //   return;
+    // }
+    // code end by jamshed ali
     if (!bill?.id && !validateInvoiceDraft()) return;
 
     Alert.alert(
-      'Validate Customer Bill',
-      `Validate ${bill?.invoiceNumber || 'Customer Invoice'}? This will assign the official Invoice Number, post a balanced Double-Entry Journal Entry to the General Ledger, and update warehouse stock for goods lines.`,
+      refundDoc ? 'Validate Credit Note' : 'Validate Customer Bill',
+      refundDoc
+        ? `Validate ${bill?.invoiceNumber || 'Credit Note'}? This will assign the official Credit Note Number and post a balanced Double-Entry Journal Entry to the General Ledger.`
+        : `Validate ${bill?.invoiceNumber || 'Customer Invoice'}? This will assign the official Invoice Number, post a balanced Double-Entry Journal Entry to the General Ledger, and update warehouse stock for goods lines.`,
       [
         { text: 'Cancel', style: 'cancel' },
         {
@@ -814,37 +850,9 @@ export default function CustomerInvoiceDetailScreen({ route, navigation }) {
     }
   };
 
-  // Action 6: Credit note Confirm (Product Wise) -> Receipt At Gate
-  const handleConfirmCreditNote = () => {
-    if (!editForm.creditNoteType) {
-      Alert.alert('Type required', 'Select the credit note Type (Product Wise / Value Wise) first.');
-      return;
-    }
-    Alert.alert(
-      'Confirm Credit Note',
-      'Save and confirm this credit note? A Receipt At Gate (Sales Return) is created for the returned goods. After that, validate the credit note.',
-      [
-        { text: 'Cancel', style: 'cancel' },
-        {
-          text: 'Confirm',
-          onPress: async () => {
-            setActionLoading(true);
-            try {
-              await customerInvoicesApi.update(bill.id, buildSavePayload());
-              const updated = await customerInvoicesApi.confirmCreditNote(bill.id);
-              setBill(updated);
-              populateFormFromInvoice(updated);
-              Alert.alert('Confirmed', 'Receipt At Gate created. Validate the credit note to post it.');
-            } catch (err) {
-              Alert.alert('Cannot Confirm', getErrorMessage(err));
-            } finally {
-              setActionLoading(false);
-            }
-          },
-        },
-      ],
-    );
-  };
+  // code start by jamshed ali - direct Validate on Credit Note without Receipt At Gate step
+  // (confirmCreditNote / Receipt At Gate picking flow removed)
+  // code end by jamshed ali
 
   if (loading) {
     return (
@@ -894,15 +902,18 @@ export default function CustomerInvoiceDetailScreen({ route, navigation }) {
   );
   const editTotal = editUntaxed + editTax;
   const isCreditNote =
-    Boolean(bill) &&
-    (bill.moveType === 'out_refund' ||
-      String(bill.invoiceNumber || '').startsWith('RINV/') ||
-      String(bill.invoiceNumber || '').startsWith('CN/'));
+    isNewCreditNote ||
+    (Boolean(bill) &&
+      (bill.moveType === 'out_refund' ||
+        String(bill.invoiceNumber || '').startsWith('RINV/') ||
+        String(bill.invoiceNumber || '').startsWith('CN/')));
   const isDirectInvoice = !bill?.salesOrderId && !isCreditNote;
-  // Cancel Invoice only on validated (open/posted) documents, not on drafts or once paid; Add Credit Note on validated invoices.
-  const canCancel = ['open', 'posted', 'confirm'].includes(billState);
-  // TEMP: "Add Credit Note" button hidden for this build — set SHOW_ADD_CREDIT_NOTE to true to re-enable.
-  const SHOW_ADD_CREDIT_NOTE = false;
+  // code start by jamshed ali - hide Cancel Credit Note button for now (keep Cancel Invoice on customer bills)
+  const canCancel = !isCreditNote && ['open', 'posted', 'confirm'].includes(billState);
+  // code end by jamshed ali
+  // code start by jamshed ali - show Add Credit Note button on validated customer bills
+  const SHOW_ADD_CREDIT_NOTE = true;
+  // code end by jamshed ali
   const canCredit =
     SHOW_ADD_CREDIT_NOTE && !isCreditNote && ['open', 'posted', 'paid'].includes(billState);
   // Odoo shows "Reset to Draft" on cancelled invoices (not on credit notes here).
@@ -921,8 +932,11 @@ export default function CustomerInvoiceDetailScreen({ route, navigation }) {
         <View style={styles.headerTopRow}>
           <View style={{ flex: 1, paddingRight: spacing.sm }}>
             <Text style={styles.billNumber}>
-              {isCreditNote ? 'Credit Note ' : ''}
-              {bill?.invoiceNumber || (isDirectInvoice ? 'Create Invoice' : 'Draft Bill')}
+              {isCreditNote
+                ? bill?.invoiceNumber
+                  ? `Credit Note ${bill.invoiceNumber}`
+                  : 'Create Credit Note'
+                : bill?.invoiceNumber || (isDirectInvoice ? 'Create Invoice' : 'Draft Bill')}
             </Text>
             <TouchableOpacity
               style={styles.vendorPickerTrigger}
@@ -962,30 +976,21 @@ export default function CustomerInvoiceDetailScreen({ route, navigation }) {
                 </Text>
               </TouchableOpacity>
 
-              {isCreditNote && editForm.creditNoteType !== 'value_wise' ? (
-                // Odoo: Product Wise credit note -> Confirm (Receipt At Gate) before Validate
-                <TouchableOpacity
-                  style={styles.btnValidate}
-                  activeOpacity={0.8}
-                  disabled={actionLoading}
-                  onPress={handleConfirmCreditNote}>
-                  <Text style={styles.btnValidateText}>{actionLoading ? 'Please wait...' : '✓ Confirm'}</Text>
-                </TouchableOpacity>
-              ) : (
-                <TouchableOpacity
-                  style={styles.btnValidate}
-                  activeOpacity={0.8}
-                  disabled={actionLoading}
-                  onPress={handleValidateBill}>
-                  <Text style={styles.btnValidateText}>
-                    {actionLoading ? 'Validating...' : isCreditNote ? '✓ Validate' : '✓ Validate Bill'}
-                  </Text>
-                </TouchableOpacity>
-              )}
+              {/* code start by jamshed ali - direct Validate button without Receipt At Gate Confirm step */}
+              <TouchableOpacity
+                style={styles.btnValidate}
+                activeOpacity={0.8}
+                disabled={actionLoading}
+                onPress={handleValidateBill}>
+                <Text style={styles.btnValidateText}>
+                  {actionLoading ? 'Validating...' : isCreditNote ? '✓ Validate' : '✓ Validate Bill'}
+                </Text>
+              </TouchableOpacity>
+              {/* code end by jamshed ali */}
             </View>
           )}
 
-          {/* Credit note in Confirm: Validate + Receipt At Gate (Odoo smart button) */}
+          {/* Credit note already in Confirm state (legacy): allow direct Validate */}
           {billState === 'confirm' && (
             <View style={styles.validatedActionsRow}>
               <TouchableOpacity
@@ -995,14 +1000,6 @@ export default function CustomerInvoiceDetailScreen({ route, navigation }) {
                 onPress={handleValidateBill}>
                 <Text style={styles.btnPaymentText}>{actionLoading ? 'Validating...' : '✓ Validate'}</Text>
               </TouchableOpacity>
-              {bill?.returnPickingId ? (
-                <TouchableOpacity
-                  style={styles.btnVoucher}
-                  activeOpacity={0.8}
-                  onPress={() => navigation.navigate('PickingDetail', { id: bill.returnPickingId })}>
-                  <Text style={styles.btnVoucherText}>🚚 Receipt At Gate</Text>
-                </TouchableOpacity>
-              ) : null}
             </View>
           )}
 
@@ -1030,14 +1027,6 @@ export default function CustomerInvoiceDetailScreen({ route, navigation }) {
                 }>
                 <Text style={styles.btnVoucherText}>📑 Voucher</Text>
               </TouchableOpacity>
-              {isCreditNote && bill?.returnPickingId ? (
-                <TouchableOpacity
-                  style={styles.btnVoucher}
-                  activeOpacity={0.8}
-                  onPress={() => navigation.navigate('PickingDetail', { id: bill.returnPickingId })}>
-                  <Text style={styles.btnVoucherText}>🚚 Receipt At Gate</Text>
-                </TouchableOpacity>
-              ) : null}
             </View>
           )}
 
@@ -1063,7 +1052,7 @@ export default function CustomerInvoiceDetailScreen({ route, navigation }) {
             </View>
           )}
 
-          {/* Secondary actions: Cancel Invoice → Add Credit Note (Odoo order) */}
+          {/* Secondary actions: Cancel Invoice → Add Credit Note */}
           {(canCancel || canCredit) && (
             <View style={styles.secondaryActionsRow}>
               {canCancel && (
@@ -1072,11 +1061,12 @@ export default function CustomerInvoiceDetailScreen({ route, navigation }) {
                   activeOpacity={0.75}
                   disabled={actionLoading || cancelling}
                   onPress={() => setCancelModalOpen(true)}>
-                  <View style={[styles.btnOutlineIcon, styles.btnOutlineIconDanger]}>
-                    <Text style={styles.btnOutlineIconTextDanger}>✕</Text>
-                  </View>
-                  <Text style={styles.btnOutlineTextDanger}>
-                    {isCreditNote ? 'Cancel Credit Note' : 'Cancel Invoice'}
+                  <Text
+                    style={styles.btnOutlineTextDanger}
+                    numberOfLines={1}
+                    adjustsFontSizeToFit
+                    minimumFontScale={0.85}>
+                    {isCreditNote ? '✕ Cancel Credit Note' : '✕ Cancel Invoice'}
                   </Text>
                 </TouchableOpacity>
               )}
@@ -1086,10 +1076,13 @@ export default function CustomerInvoiceDetailScreen({ route, navigation }) {
                   activeOpacity={0.75}
                   disabled={actionLoading}
                   onPress={() => setCreditModalOpen(true)}>
-                  <View style={[styles.btnOutlineIcon, styles.btnOutlineIconCredit]}>
-                    <Text style={styles.btnOutlineIconTextCredit}>↩</Text>
-                  </View>
-                  <Text style={styles.btnOutlineTextCredit}>Add Credit Note</Text>
+                  <Text
+                    style={styles.btnOutlineTextCredit}
+                    numberOfLines={1}
+                    adjustsFontSizeToFit
+                    minimumFontScale={0.85}>
+                    ↩ Add Credit Note
+                  </Text>
                 </TouchableOpacity>
               )}
             </View>
@@ -1156,16 +1149,26 @@ export default function CustomerInvoiceDetailScreen({ route, navigation }) {
                 <View style={styles.editFieldCol}>
                   <Text style={styles.editFieldLabel}>Against Invoice</Text>
                   <View style={[styles.editInput, styles.cnReadOnly]}>
-                    <Text style={styles.cnReadOnlyText}>{bill.sourceDocument || '—'}</Text>
+                    <Text style={styles.cnReadOnlyText}>{bill?.sourceDocument || 'Direct (Standalone)'}</Text>
                   </View>
                 </View>
                 <View style={styles.editFieldCol}>
                   <Text style={styles.editFieldLabel}>Reason</Text>
-                  <View style={[styles.editInput, styles.cnReadOnly]}>
-                    <Text style={styles.cnReadOnlyText} numberOfLines={2}>
-                      {bill.notes || '—'}
-                    </Text>
-                  </View>
+                  {bill?.sourceDocument || isReadOnly ? (
+                    <View style={[styles.editInput, styles.cnReadOnly]}>
+                      <Text style={styles.cnReadOnlyText} numberOfLines={2}>
+                        {bill?.notes || editForm.notes || '—'}
+                      </Text>
+                    </View>
+                  ) : (
+                    <TextInput
+                      style={styles.editInput}
+                      value={editForm.notes}
+                      onChangeText={v => setEditForm(prev => ({ ...prev, notes: v }))}
+                      placeholder="e.g. Goods returned / rate diff"
+                      placeholderTextColor={colors.textMuted}
+                    />
+                  )}
                 </View>
               </View>
 
@@ -1175,9 +1178,11 @@ export default function CustomerInvoiceDetailScreen({ route, navigation }) {
               <View style={styles.cnTypeRow}>
                 {[
                   { key: 'product_wise', label: 'Product Wise' },
-                  { key: 'value_wise', label: 'Value Wise' },
+                  // code start by jamshed ali - Value Wise commented out for now, run Product Wise directly
+                  // { key: 'value_wise', label: 'Value Wise' },
+                  // code end by jamshed ali
                 ].map(t => {
-                  const on = editForm.creditNoteType === t.key;
+                  const on = (editForm.creditNoteType || 'product_wise') === t.key;
                   return (
                     <TouchableOpacity
                       key={t.key}
@@ -1191,11 +1196,7 @@ export default function CustomerInvoiceDetailScreen({ route, navigation }) {
                 })}
               </View>
               <Text style={styles.cnHint}>
-                {editForm.creditNoteType === 'value_wise'
-                  ? 'Value Wise: amount only, no products and no goods return. Validate directly.'
-                  : editForm.creditNoteType === 'product_wise'
-                  ? 'Product Wise: goods come back. Confirm creates the Receipt At Gate, then Validate.'
-                  : 'Select the Type before confirming / validating.'}
+                Product Wise: select quantities and validate directly.
               </Text>
 
               <View style={styles.editRow}>
@@ -1513,7 +1514,7 @@ export default function CustomerInvoiceDetailScreen({ route, navigation }) {
                                 : '  •  Down payment'
                               : ''}
                             {Number(l.discount) > 0 ? `  •  Disc ${Number(l.discount)}%` : ''}
-                            {l.hsnCode ? `  •  HSN ${l.hsnCode}` : ''}
+                            {l.hsnCode ? `  •  HSN ${typeof l.hsnCode === 'object' ? l.hsnCode.code || '' : l.hsnCode}` : ''}
                           </Text>
                           {!isReadOnly && (
                             <TouchableOpacity
@@ -1524,8 +1525,8 @@ export default function CustomerInvoiceDetailScreen({ route, navigation }) {
                           )}
                         </View>
 
-                        {/* Product Picker (All product types allowed; stock updates on Validate) */}
-                        {!lineLocked && !isCreditNote && (
+                        {/* code start by jamshed ali - show Product Picker on direct/draft Credit Notes too so HSN + GST auto-fill */}
+                        {!lineLocked && (
                           <View style={{ marginBottom: 4 }}>
                             <Text style={styles.editLabelSmall}>Product</Text>
                             <TouchableOpacity
@@ -1752,7 +1753,9 @@ export default function CustomerInvoiceDetailScreen({ route, navigation }) {
                   </View>
                 </View>
                 <Text style={styles.partnerAccountDetail}>
-                  105001 · Customer Ledger (Sundry Debtors)
+                  {bill?.customer?.accountReceivable?.code
+                    ? `${bill.customer.accountReceivable.code} · ${bill.customer.accountReceivable.name}`
+                    : '105001 · Customer Ledger (Sundry Debtors)'}
                 </Text>
                 <Text style={styles.partnerAccountSub}>
                   When validated, this account is debited to increase customer balance. When payment is registered, it is credited.
@@ -2088,27 +2091,16 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
+    minHeight: 40,
     paddingVertical: 9,
-    paddingHorizontal: spacing.sm,
-    borderRadius: radius.md,
-    borderWidth: 1.5,
+    paddingHorizontal: 10,
+    borderRadius: radius.sm,
+    borderWidth: 1,
   },
-  btnOutlineDanger: { borderColor: '#F5B5AE', backgroundColor: colors.dangerSoft },
-  btnOutlineCredit: { borderColor: '#C9B5F7', backgroundColor: '#F6F1FF' },
-  btnOutlineIcon: {
-    width: 22,
-    height: 22,
-    borderRadius: 11,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginRight: 6,
-  },
-  btnOutlineIconDanger: { backgroundColor: colors.danger },
-  btnOutlineIconCredit: { backgroundColor: '#7C3AED' },
-  btnOutlineIconTextDanger: { color: '#FFFFFF', fontSize: 11, fontWeight: '900' },
-  btnOutlineIconTextCredit: { color: '#FFFFFF', fontSize: 13, fontWeight: '900' },
-  btnOutlineTextDanger: { color: colors.danger, fontSize: 13, fontWeight: '800' },
-  btnOutlineTextCredit: { color: '#7C3AED', fontSize: 13, fontWeight: '800' },
+  btnOutlineDanger: { borderColor: '#FECACA', backgroundColor: '#FEF2F2' },
+  btnOutlineCredit: { borderColor: '#DDD6FE', backgroundColor: '#F5F3FF' },
+  btnOutlineTextDanger: { color: '#DC2626', fontSize: 12.5, fontWeight: '700', textAlign: 'center' },
+  btnOutlineTextCredit: { color: '#6D28D9', fontSize: 12.5, fontWeight: '700', textAlign: 'center' },
   creditInfoBanner: {
     marginTop: spacing.sm,
     backgroundColor: '#F6F1FF',

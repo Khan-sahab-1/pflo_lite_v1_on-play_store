@@ -10,9 +10,9 @@ export function capitalizeWords(text) {
     .replace(/(^|\s)(\S)/g, (_m, sp, ch) => sp + ch.toUpperCase());
 }
 
-/** Display name for a Unit of Measure value (string, {name} record or {label} option). */
-export function uomLabel(uom, fallback = 'Units') {
+/** Display name for a Unit of Measure value (always CAPITAL LETTERS). */
+export function uomLabel(uom, fallback = 'UNIT') {
   if (uom === null || uom === undefined || uom === '') return fallback;
   const raw = typeof uom === 'object' ? uom.name ?? uom.label : uom;
-  return raw ? capitalizeWords(raw) : fallback;
+  return raw ? String(raw).trim().replace(/\s+/g, ' ').toUpperCase() : fallback;
 }

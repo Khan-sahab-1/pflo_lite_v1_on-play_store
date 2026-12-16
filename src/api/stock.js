@@ -19,6 +19,14 @@ export const productsStockApi = {
     const { data } = await client.get(`/products/${productId}/locations-stock`);
     return data;
   },
+  // code start by jamshed ali - Product Move History API client
+  getMoveHistory: async (productId, params = {}) => {
+    const { data } = await client.get(`/products/${productId}/move-history`, {
+      params,
+    });
+    return data;
+  },
+  // code end by jamshed ali
 };
 
 const baseMoves = createCrudApi('/stock-moves');

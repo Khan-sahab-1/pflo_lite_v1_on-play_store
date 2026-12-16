@@ -95,9 +95,15 @@ export default function FormField({ field: rawField, value, onChange, formValues
     [rawField, paramsKey],
   );
 
+  // code start by jamshed ali - ensure hidden fields never render even when readOnly
+  if (field.hidden || field.type === 'hidden') return null;
+  // code end by jamshed ali
+
   if (field.readOnly) {
     let shown = value;
-    if (field.type === 'select') shown = field.options?.find(o => o.value === value)?.label ?? value;
+    // code start by jamshed ali - support readOnly display for radio fields
+    if (field.type === 'select' || field.type === 'radio') shown = field.options?.find(o => o.value === value)?.label ?? value;
+    // code end by jamshed ali
     else if (field.type === 'date') shown = value ? formatDate(value) : null;
     else if (field.type === 'relation') shown = value?.label;
     return (
@@ -122,6 +128,7 @@ export default function FormField({ field: rawField, value, onChange, formValues
             placeholder={field.placeholder || `Enter ${field.label.toLowerCase()}`}
             secureTextEntry={field.type === 'password'}
             autoCapitalize={field.type === 'password' ? 'none' : field.autoCapitalize || 'sentences'}
+            style={field.large ? styles.largeInput : undefined}
           />
         </Labeled>
       );
@@ -199,6 +206,36 @@ export default function FormField({ field: rawField, value, onChange, formValues
           />
         </View>
       );
+
+    case 'radio': {
+      const radioContent = (
+        <View style={styles.radioGroup}>
+          {(field.options || []).map(opt => {
+            const selected = value === opt.value;
+            return (
+              <TouchableOpacity
+                key={opt.value}
+                style={[styles.radioPill, selected && styles.radioPillActive]}
+                onPress={() => onChange(opt.value)}
+                activeOpacity={0.75}
+                accessibilityRole="radio"
+                accessibilityState={{ selected }}>
+                <View style={[styles.radioOuter, selected && styles.radioOuterActive]}>
+                  {selected ? <View style={styles.radioInner} /> : null}
+                </View>
+                <Text style={[styles.radioLabel, selected && styles.radioLabelActive]}>
+                  {opt.label}
+                </Text>
+              </TouchableOpacity>
+            );
+          })}
+        </View>
+      );
+      if (field.hideLabel) {
+        return <View style={styles.fieldWrap}>{radioContent}</View>;
+      }
+      return <Labeled field={field}>{radioContent}</Labeled>;
+    }
 
     case 'select': {
       const selectedOption = field.options?.find(o => o.value === value);
@@ -461,6 +498,59 @@ const styles = StyleSheet.create({
   inputFocused: {
     borderColor: colors.primary,
     backgroundColor: colors.surface,
+  },
+  largeInput: {
+    fontSize: 18,
+    fontWeight: '700',
+    minHeight: 54,
+    paddingVertical: spacing.sm + 4,
+    color: colors.text,
+  },
+  radioGroup: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: spacing.sm,
+  },
+  radioPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.sm,
+    borderRadius: radius.pill,
+    borderWidth: 1.5,
+    borderColor: colors.border,
+    backgroundColor: colors.surfaceSubtle,
+  },
+  radioPillActive: {
+    borderColor: colors.primary,
+    backgroundColor: colors.primaryLight,
+  },
+  radioOuter: {
+    width: 18,
+    height: 18,
+    borderRadius: 9,
+    borderWidth: 2,
+    borderColor: colors.textMuted,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginRight: spacing.xs + 2,
+  },
+  radioOuterActive: {
+    borderColor: colors.primary,
+  },
+  radioInner: {
+    width: 9,
+    height: 9,
+    borderRadius: 4.5,
+    backgroundColor: colors.primary,
+  },
+  radioLabel: {
+    ...typography.captionBold,
+    fontSize: 13,
+    color: colors.textMuted,
+  },
+  radioLabelActive: {
+    color: colors.primaryDark,
   },
   textarea: {
     minHeight: 100,

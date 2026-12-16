@@ -197,9 +197,9 @@ export default function VendorBillDetailScreen({ route, navigation }) {
   const [cancelModalOpen, setCancelModalOpen] = useState(false);
   const [cancelling, setCancelling] = useState(false);
   const [debitModalOpen, setDebitModalOpen] = useState(false);
-  // Debit note fields (Odoo crm_extension): Type + Eway Bill No
+  // Debit note fields (Odoo crm_extension): Type (default product_wise; value_wise commented out for now)
   const [dnForm, setDnForm] = useState({
-    debitNoteType: initialBill?.debitNoteType || null,
+    debitNoteType: 'product_wise',
     ewayBillNo: initialBill?.ewayBillNo || '',
   });
   const [resetting, setResetting] = useState(false);
@@ -229,7 +229,7 @@ export default function VendorBillDetailScreen({ route, navigation }) {
   }, [fetchBill]);
 
   useEffect(() => {
-    setDnForm({ debitNoteType: bill?.debitNoteType || null, ewayBillNo: bill?.ewayBillNo || '' });
+    setDnForm({ debitNoteType: 'product_wise', ewayBillNo: bill?.ewayBillNo || '' });
   }, [bill?.id, bill?.debitNoteType, bill?.ewayBillNo]);
 
   // Load Journals (payment modal + default Purchase journal) and default Warehouse
@@ -372,9 +372,48 @@ export default function VendorBillDetailScreen({ route, navigation }) {
     setDatePickerVisibility(true);
   };
 
+  const refreshLinesTaxesFor = (vendorId, billDate, linesSnapshot) => {
+    // code start by jamshed ali - refresh HSN + state taxes on vendor or billDate change
+    (linesSnapshot || []).forEach((l, idx) => {
+      if (!l.productId) return;
+      productTaxesApi
+        .get(l.productId, billDate, vendorId)
+        .then(taxRes => {
+          if (!taxRes || !Array.isArray(taxRes.purchaseTaxes)) return;
+          const resolvedHsnCode =
+            typeof taxRes.hsnCode === 'object' ? taxRes.hsnCode?.code || null : taxRes.hsnCode || null;
+          setEditForm(prev => {
+            if (prev.vendorId !== vendorId || prev.billDate !== billDate) return prev;
+            return {
+              ...prev,
+              lines: prev.lines.map((line, i) => {
+                if (i !== idx || line.productId !== l.productId) return line;
+                const next = {
+                  ...line,
+                  hsnCode: resolvedHsnCode || line.hsnCode,
+                  ...lineTaxState(taxRes.purchaseTaxes),
+                };
+                return {
+                  ...next,
+                  taxAmount: previewLineTax(next, Number(next.subtotal) || 0, parseFloat(next.quantity) || 0),
+                };
+              }),
+            };
+          });
+        })
+        .catch(() => {});
+    });
+    // code end by jamshed ali
+  };
+
   const handleConfirmDate = date => {
     const formatted = date.toISOString().split('T')[0];
+    const vendorIdSnapshot = editForm.vendorId;
+    const linesSnapshot = editForm.lines || [];
     setEditForm(prev => ({ ...prev, [activeDateField]: formatted }));
+    if (activeDateField === 'billDate') {
+      refreshLinesTaxesFor(vendorIdSnapshot, formatted, linesSnapshot);
+    }
     setDatePickerVisibility(false);
   };
 
@@ -427,12 +466,15 @@ export default function VendorBillDetailScreen({ route, navigation }) {
         }),
       }));
       productTaxesApi
-        .get(item.id, editForm.billDate, editForm.vendorId)
+        .get(item.id, editForm.billDate || undefined, editForm.vendorId || undefined)
         .then(taxRes => {
           if (!taxRes) return;
+          if (taxRes.purchaseNote) Alert.alert('GST', taxRes.purchaseNote);
           const resolvedTaxes = Array.isArray(taxRes.purchaseTaxes)
             ? taxRes.purchaseTaxes
             : fallbackTaxes;
+          const resolvedHsnCode =
+            typeof taxRes.hsnCode === 'object' ? taxRes.hsnCode?.code || null : taxRes.hsnCode || null;
           setEditForm(prev => ({
             ...prev,
             lines: prev.lines.map((l, i) => {
@@ -441,7 +483,7 @@ export default function VendorBillDetailScreen({ route, navigation }) {
               const sub = Number(l.subtotal) || 0;
               const next = {
                 ...l,
-                hsnCode: taxRes.hsnCode || l.hsnCode,
+                hsnCode: resolvedHsnCode || l.hsnCode,
                 ...lineTaxState(resolvedTaxes),
               };
               return { ...next, taxAmount: previewLineTax(next, sub, qty) };
@@ -469,29 +511,7 @@ export default function VendorBillDetailScreen({ route, navigation }) {
         vendorId: item.id,
         vendorName: item.name,
       }));
-      linesSnapshot.forEach((l, idx) => {
-        if (!l.productId) return;
-        productTaxesApi
-          .get(l.productId, editForm.billDate, item.id)
-          .then(taxRes => {
-            if (!taxRes || !Array.isArray(taxRes.purchaseTaxes)) return;
-            setEditForm(prev => {
-              if (prev.vendorId !== item.id) return prev;
-              return {
-                ...prev,
-                lines: prev.lines.map((line, i) => {
-                  if (i !== idx || line.productId !== l.productId) return line;
-                  const next = { ...line, ...lineTaxState(taxRes.purchaseTaxes) };
-                  return {
-                    ...next,
-                    taxAmount: previewLineTax(next, Number(next.subtotal) || 0, parseFloat(next.quantity) || 0),
-                  };
-                }),
-              };
-            });
-          })
-          .catch(() => {});
-      });
+      refreshLinesTaxesFor(item.id, editForm.billDate, linesSnapshot);
     } else if (field === 'journal') {
       setEditForm(prev => ({
         ...prev,
@@ -525,7 +545,8 @@ export default function VendorBillDetailScreen({ route, navigation }) {
     sourceDocument: editForm.sourceDocument,
     notes: editForm.notes,
     // Debit note fields (ignored by the server on bills)
-    debitNoteType: dnForm.debitNoteType || undefined,
+    ...(isDebitNote && !bill?.id ? { moveType: 'in_refund' } : {}),
+    debitNoteType: isDebitNote ? (dnForm.debitNoteType || 'product_wise') : undefined,
     ewayBillNo: dnForm.ewayBillNo,
     lines: editForm.lines.map(l => ({
       productId: l.productId || undefined,
@@ -570,7 +591,10 @@ export default function VendorBillDetailScreen({ route, navigation }) {
         populateFormFromBill(created);
         setPaymentAmount(String(created.residualAmount ?? created.amountTotal ?? 0));
         navigation.setParams({ billId: created.id, bill: created, isNew: false });
-        Alert.alert('Bill Created', 'Vendor bill has been saved as Draft.');
+        Alert.alert(
+          isDebitNote ? 'Debit Note Created' : 'Bill Created',
+          isDebitNote ? 'Vendor debit note has been saved as Draft.' : 'Vendor bill has been saved as Draft.',
+        );
       } else {
         const updated = await vendorBillsApi.update(bill.id, buildBillSavePayload());
         setBill(updated);
@@ -590,17 +614,23 @@ export default function VendorBillDetailScreen({ route, navigation }) {
 
   // Action 1: Validate Bill (action_invoice_open)
   const handleValidateBill = async () => {
+    // code start by jamshed ali - default debitNoteType to product_wise when validating (also covers direct Debit Note create)
     const refundDoc =
-      bill?.moveType === 'in_refund' || String(bill?.billNumber || '').startsWith('DN/');
-    if (refundDoc && !dnForm.debitNoteType) {
-      Alert.alert('Type required', 'Select the debit note Type (Product Wise / Value Wise) first.');
-      return;
-    }
+      Boolean(route?.params?.isDebitNote || route?.params?.moveType === 'in_refund') ||
+      bill?.moveType === 'in_refund' ||
+      String(bill?.billNumber || '').startsWith('DN/');
+    // if (refundDoc && !dnForm.debitNoteType) {
+    //   Alert.alert('Type required', 'Select the debit note Type (Product Wise / Value Wise) first.');
+    //   return;
+    // }
+    // code end by jamshed ali
     if (!validateBillDraft()) return;
 
     Alert.alert(
-      'Validate Vendor Bill',
-      `Validate ${bill?.billNumber || 'Vendor Bill'}? This will assign the official Bill Number, post a balanced Double-Entry Journal Entry to the General Ledger, and receive warehouse stock for goods lines.`,
+      refundDoc ? 'Validate Debit Note' : 'Validate Vendor Bill',
+      refundDoc
+        ? `Validate ${bill?.billNumber || 'Debit Note'}? This will assign the official Debit Note Number and post a balanced Double-Entry Journal Entry to the General Ledger.`
+        : `Validate ${bill?.billNumber || 'Vendor Bill'}? This will assign the official Bill Number, post a balanced Double-Entry Journal Entry to the General Ledger, and receive warehouse stock for goods lines.`,
       [
         { text: 'Cancel', style: 'cancel' },
         {
@@ -735,50 +765,9 @@ export default function VendorBillDetailScreen({ route, navigation }) {
     }
   };
 
-  // Action 6: Debit note Confirm (Product Wise) -> Dispatch (Purchase Return)
-  const handleConfirmDebitNote = () => {
-    if (!dnForm.debitNoteType) {
-      Alert.alert('Type required', 'Select the debit note Type (Product Wise / Value Wise) first.');
-      return;
-    }
-    Alert.alert(
-      'Confirm Debit Note',
-      'Save and confirm this debit note? A Dispatch (Purchase Return) is created to send the goods back to the vendor. After that, validate the debit note.',
-      [
-        { text: 'Cancel', style: 'cancel' },
-        {
-          text: 'Confirm',
-          onPress: async () => {
-            setActionLoading(true);
-            try {
-              await vendorBillsApi.update(bill.id, {
-                warehouseId: editForm.warehouseId || undefined,
-                invoiceDate: editForm.billDate ? new Date(editForm.billDate).toISOString() : undefined,
-                notes: editForm.notes,
-                debitNoteType: dnForm.debitNoteType,
-                ewayBillNo: dnForm.ewayBillNo,
-                lines: editForm.lines.map(l => ({
-                  productId: l.productId,
-                  description: l.description,
-                  quantity: Number(l.quantity || 1),
-                  unitPrice: Number(l.unitPrice || 0),
-                  ...lineTaxPayload(l),
-                })),
-              });
-              const updated = await vendorBillsApi.confirmDebitNote(bill.id);
-              setBill(updated);
-              populateFormFromBill(updated);
-              Alert.alert('Confirmed', 'Dispatch created. Validate the debit note to post it.');
-            } catch (err) {
-              Alert.alert('Cannot Confirm', getErrorMessage(err));
-            } finally {
-              setActionLoading(false);
-            }
-          },
-        },
-      ],
-    );
-  };
+  // code start by jamshed ali - direct Validate on Debit Note without Dispatch step
+  // (confirmDebitNote / Dispatch picking flow removed)
+  // code end by jamshed ali
 
   if (loading) {
     return (
@@ -811,14 +800,17 @@ export default function VendorBillDetailScreen({ route, navigation }) {
   const residualAmt = Number(bill?.residualAmount ?? bill?.amountTotal ?? 0);
   const moveLines = bill?.accountMove?.lines || [];
   const isDebitNote =
-    Boolean(bill) &&
-    (bill.moveType === 'in_refund' || String(bill.billNumber || '').startsWith('DN/'));
+    Boolean(route?.params?.isDebitNote || route?.params?.moveType === 'in_refund') ||
+    (Boolean(bill) &&
+      (bill.moveType === 'in_refund' || String(bill.billNumber || '').startsWith('DN/')));
   const isDirectBill = !bill?.purchaseOrderId && !isDebitNote;
   const currencyCode = bill?.currency || 'INR';
-  // Cancel Invoice only on validated (open/posted) documents, not on drafts or once paid; Add Debit Note on validated bills.
-  const canCancel = ['open', 'posted', 'confirm'].includes(billState);
-  // TEMP: "Add Debit Note" button hidden for this build — set SHOW_ADD_DEBIT_NOTE to true to re-enable.
-  const SHOW_ADD_DEBIT_NOTE = false;
+  // code start by jamshed ali - hide Cancel Debit Note button for now (keep Cancel Invoice on vendor bills)
+  const canCancel = !isDebitNote && ['open', 'posted', 'confirm'].includes(billState);
+  // code end by jamshed ali
+  // code start by jamshed ali - show Add Debit Note button on validated vendor bills
+  const SHOW_ADD_DEBIT_NOTE = true;
+  // code end by jamshed ali
   const canDebit =
     SHOW_ADD_DEBIT_NOTE && !isDebitNote && ['open', 'posted', 'paid'].includes(billState);
   // Odoo shows "Reset to Draft" on cancelled bills (not on debit notes here).
@@ -874,8 +866,11 @@ export default function VendorBillDetailScreen({ route, navigation }) {
         <View style={styles.headerTopRow}>
           <View style={{ flex: 1, paddingRight: spacing.sm }}>
             <Text style={styles.billNumber}>
-              {isDebitNote ? 'Debit Note ' : ''}
-              {bill?.billNumber || (isDirectBill ? 'Create Vendor Bill' : 'Draft Bill')}
+              {isDebitNote
+                ? bill?.billNumber
+                  ? `Debit Note ${bill.billNumber}`
+                  : 'Create Debit Note'
+                : bill?.billNumber || (isDirectBill ? 'Create Vendor Bill' : 'Draft Bill')}
             </Text>
             {bill?.invoiceNumber ? (
               <Text style={styles.vendorPickerText}>🧾 Invoice No: {bill.invoiceNumber}</Text>
@@ -918,30 +913,21 @@ export default function VendorBillDetailScreen({ route, navigation }) {
                 </Text>
               </TouchableOpacity>
 
-              {isDebitNote && dnForm.debitNoteType !== 'value_wise' ? (
-                // Odoo: Product Wise debit note -> Confirm (Dispatch) before Validate
-                <TouchableOpacity
-                  style={styles.btnValidate}
-                  activeOpacity={0.8}
-                  disabled={actionLoading}
-                  onPress={handleConfirmDebitNote}>
-                  <Text style={styles.btnValidateText}>{actionLoading ? 'Please wait...' : '✓ Confirm'}</Text>
-                </TouchableOpacity>
-              ) : (
-                <TouchableOpacity
-                  style={styles.btnValidate}
-                  activeOpacity={0.8}
-                  disabled={actionLoading}
-                  onPress={handleValidateBill}>
-                  <Text style={styles.btnValidateText}>
-                    {actionLoading ? 'Validating...' : isDebitNote ? '✓ Validate' : '✓ Validate Bill'}
-                  </Text>
-                </TouchableOpacity>
-              )}
+              {/* code start by jamshed ali - direct Validate button without Dispatch Confirm step */}
+              <TouchableOpacity
+                style={styles.btnValidate}
+                activeOpacity={0.8}
+                disabled={actionLoading}
+                onPress={handleValidateBill}>
+                <Text style={styles.btnValidateText}>
+                  {actionLoading ? 'Validating...' : isDebitNote ? '✓ Validate' : '✓ Validate Bill'}
+                </Text>
+              </TouchableOpacity>
+              {/* code end by jamshed ali */}
             </View>
           )}
 
-          {/* Debit note in Confirm: Validate + Dispatch (Odoo smart button) */}
+          {/* Debit note already in Confirm state (legacy): allow direct Validate */}
           {billState === 'confirm' && (
             <View style={styles.validatedActionsRow}>
               <TouchableOpacity
@@ -951,14 +937,6 @@ export default function VendorBillDetailScreen({ route, navigation }) {
                 onPress={handleValidateBill}>
                 <Text style={styles.btnPaymentText}>{actionLoading ? 'Validating...' : '✓ Validate'}</Text>
               </TouchableOpacity>
-              {bill?.returnPickingId ? (
-                <TouchableOpacity
-                  style={styles.btnVoucher}
-                  activeOpacity={0.8}
-                  onPress={() => navigation.navigate('PickingDetail', { id: bill.returnPickingId })}>
-                  <Text style={styles.btnVoucherText}>🚚 Dispatch</Text>
-                </TouchableOpacity>
-              ) : null}
             </View>
           )}
 
@@ -987,14 +965,6 @@ export default function VendorBillDetailScreen({ route, navigation }) {
                 }>
                 <Text style={styles.btnVoucherText}>📑 Voucher</Text>
               </TouchableOpacity>
-              {isDebitNote && bill?.returnPickingId ? (
-                <TouchableOpacity
-                  style={styles.btnVoucher}
-                  activeOpacity={0.8}
-                  onPress={() => navigation.navigate('PickingDetail', { id: bill.returnPickingId })}>
-                  <Text style={styles.btnVoucherText}>🚚 Dispatch</Text>
-                </TouchableOpacity>
-              ) : null}
             </View>
           )}
 
@@ -1020,7 +990,7 @@ export default function VendorBillDetailScreen({ route, navigation }) {
             </View>
           )}
 
-          {/* Secondary actions: Cancel Invoice → Add Debit Note (Odoo order) */}
+          {/* Secondary actions: Cancel Invoice → Add Debit Note */}
           {(canCancel || canDebit) && (
             <View style={styles.secondaryActionsRow}>
               {canCancel && (
@@ -1029,11 +999,12 @@ export default function VendorBillDetailScreen({ route, navigation }) {
                   activeOpacity={0.75}
                   disabled={actionLoading || cancelling}
                   onPress={() => setCancelModalOpen(true)}>
-                  <View style={[styles.btnOutlineIcon, styles.btnOutlineIconDanger]}>
-                    <Text style={styles.btnOutlineIconText}>✕</Text>
-                  </View>
-                  <Text style={styles.btnOutlineTextDanger}>
-                    {isDebitNote ? 'Cancel Debit Note' : 'Cancel Invoice'}
+                  <Text
+                    style={styles.btnOutlineTextDanger}
+                    numberOfLines={1}
+                    adjustsFontSizeToFit
+                    minimumFontScale={0.85}>
+                    {isDebitNote ? '✕ Cancel Debit Note' : '✕ Cancel Invoice'}
                   </Text>
                 </TouchableOpacity>
               )}
@@ -1043,25 +1014,27 @@ export default function VendorBillDetailScreen({ route, navigation }) {
                   activeOpacity={0.75}
                   disabled={actionLoading}
                   onPress={() => setDebitModalOpen(true)}>
-                  <View style={[styles.btnOutlineIcon, styles.btnOutlineIconDebit]}>
-                    <Text style={styles.btnOutlineIconText}>↩</Text>
-                  </View>
-                  <Text style={styles.btnOutlineTextDebit}>Add Debit Note</Text>
+                  <Text
+                    style={styles.btnOutlineTextDebit}
+                    numberOfLines={1}
+                    adjustsFontSizeToFit
+                    minimumFontScale={0.85}>
+                    ↩ Add Debit Note
+                  </Text>
                 </TouchableOpacity>
               )}
             </View>
           )}
 
-          {/* GST (set on Validate): supply type, place of supply, vendor GSTIN */}
-          {bill?.interState !== null && bill?.interState !== undefined ? (
+          {/* code start by jamshed ali - hide GSTIN / POS GST banner on Vendor Bill for now */}
+          {/* {bill?.interState !== null && bill?.interState !== undefined ? (
             <View style={styles.debitInfoBanner}>
               <Text style={styles.debitInfoText}>
-                {/* 🧾 {bill.interState ? 'Inter-State (IGST)' : 'Intra-State (CGST + SGST)'} */}
-                {bill.placeOfSupply ? `  •  POS ${bill.placeOfSupply}` : ''}
-                {bill.vendorGstin ? `  •  GSTIN ${bill.vendorGstin}` : '  •  Unregistered vendor'}
+                {bill.vendorGstin ? `🧾 GSTIN ${bill.vendorGstin}` : '🧾 Unregistered vendor'}
               </Text>
             </View>
-          ) : null}
+          ) : null} */}
+          {/* code end by jamshed ali */}
 
           {isDebitNote && billState !== 'cancelled' && bill?.sourceDocument ? (
             <View style={styles.debitInfoBanner}>
@@ -1111,16 +1084,26 @@ export default function VendorBillDetailScreen({ route, navigation }) {
                 <View style={styles.editFieldCol}>
                   <Text style={styles.editFieldLabel}>Against Bill</Text>
                   <View style={[styles.editInput, styles.dnReadOnly]}>
-                    <Text style={styles.dnReadOnlyText}>{bill.sourceDocument || '—'}</Text>
+                    <Text style={styles.dnReadOnlyText}>{bill?.sourceDocument || 'Direct (Standalone)'}</Text>
                   </View>
                 </View>
                 <View style={styles.editFieldCol}>
                   <Text style={styles.editFieldLabel}>Reason</Text>
-                  <View style={[styles.editInput, styles.dnReadOnly]}>
-                    <Text style={styles.dnReadOnlyText} numberOfLines={2}>
-                      {bill.notes || '—'}
-                    </Text>
-                  </View>
+                  {bill?.sourceDocument || isReadOnly ? (
+                    <View style={[styles.editInput, styles.dnReadOnly]}>
+                      <Text style={styles.dnReadOnlyText} numberOfLines={2}>
+                        {bill?.notes || editForm.notes || '—'}
+                      </Text>
+                    </View>
+                  ) : (
+                    <TextInput
+                      style={styles.editInput}
+                      value={editForm.notes}
+                      onChangeText={v => setEditForm(prev => ({ ...prev, notes: v }))}
+                      placeholder="e.g. Goods returned / rate diff"
+                      placeholderTextColor={colors.textMuted}
+                    />
+                  )}
                 </View>
               </View>
 
@@ -1130,9 +1113,11 @@ export default function VendorBillDetailScreen({ route, navigation }) {
               <View style={styles.dnTypeRow}>
                 {[
                   { key: 'product_wise', label: 'Product Wise' },
-                  { key: 'value_wise', label: 'Value Wise' },
+                  // code start by jamshed ali - Value Wise commented out for now, run Product Wise directly
+                  // { key: 'value_wise', label: 'Value Wise' },
+                  // code end by jamshed ali
                 ].map(t => {
-                  const on = dnForm.debitNoteType === t.key;
+                  const on = (dnForm.debitNoteType || 'product_wise') === t.key;
                   return (
                     <TouchableOpacity
                       key={t.key}
@@ -1146,14 +1131,11 @@ export default function VendorBillDetailScreen({ route, navigation }) {
                 })}
               </View>
               <Text style={styles.dnHint}>
-                {dnForm.debitNoteType === 'value_wise'
-                  ? 'Value Wise: amount only, no products and no goods sent back. Validate directly.'
-                  : dnForm.debitNoteType === 'product_wise'
-                  ? 'Product Wise: goods go back to the vendor. Confirm creates the Dispatch, then Validate.'
-                  : 'Select the Type before confirming / validating.'}
+                Product Wise: select quantities and validate directly.
               </Text>
 
-              <Text style={styles.editFieldLabel}>Eway Bill No</Text>
+              {/* code start by jamshed ali - hide Eway Bill No field for now */}
+              {/* <Text style={styles.editFieldLabel}>Eway Bill No</Text>
               <TextInput
                 style={styles.editInput}
                 editable={!isReadOnly}
@@ -1161,7 +1143,8 @@ export default function VendorBillDetailScreen({ route, navigation }) {
                 onChangeText={v => setDnForm(prev => ({ ...prev, ewayBillNo: v }))}
                 placeholder="E-way bill no. for the returned goods"
                 placeholderTextColor={colors.textMuted}
-              />
+              /> */}
+              {/* code end by jamshed ali */}
             </View>
           )}
 
@@ -1415,8 +1398,8 @@ export default function VendorBillDetailScreen({ route, navigation }) {
                           )}
                         </View>
 
-                        {/* Product Picker (All product types allowed; stock updates on Validate) */}
-                        {!isReadOnly && !isDebitNote && (
+                        {/* code start by jamshed ali - show Product Picker on direct/draft Debit Notes too so HSN + GST auto-fill */}
+                        {!isReadOnly && (
                           <View style={{ marginBottom: 4 }}>
                             <Text style={styles.editLabelSmall}>Product</Text>
                             <TouchableOpacity
@@ -1494,7 +1477,7 @@ export default function VendorBillDetailScreen({ route, navigation }) {
 
                         {/* Taxes (several per line, Odoo tax_ids) */}
                         <Text style={styles.editLabelSmall}>
-                          Taxes{l.hsnCode ? `  •  HSN ${l.hsnCode}` : ''}
+                          Taxes{l.hsnCode ? `  •  HSN ${typeof l.hsnCode === 'object' ? l.hsnCode.code || '' : l.hsnCode}` : ''}
                         </Text>
                         <TouchableOpacity
                           style={styles.editInputLine}
@@ -2578,26 +2561,16 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
+    minHeight: 40,
     paddingVertical: 9,
-    paddingHorizontal: spacing.sm,
-    borderRadius: radius.md,
-    borderWidth: 1.5,
+    paddingHorizontal: 10,
+    borderRadius: radius.sm,
+    borderWidth: 1,
   },
-  btnOutlineDanger: { borderColor: '#F5B5AE', backgroundColor: colors.dangerSoft },
-  btnOutlineDebit: { borderColor: '#FCD9A8', backgroundColor: '#FFF7EC' },
-  btnOutlineIcon: {
-    width: 22,
-    height: 22,
-    borderRadius: 11,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginRight: 6,
-  },
-  btnOutlineIconDanger: { backgroundColor: colors.danger },
-  btnOutlineIconDebit: { backgroundColor: '#EA8A00' },
-  btnOutlineIconText: { color: '#FFFFFF', fontSize: 12, fontWeight: '900' },
-  btnOutlineTextDanger: { color: colors.danger, fontSize: 13, fontWeight: '800' },
-  btnOutlineTextDebit: { color: '#B45F00', fontSize: 13, fontWeight: '800' },
+  btnOutlineDanger: { borderColor: '#FECACA', backgroundColor: '#FEF2F2' },
+  btnOutlineDebit: { borderColor: '#FDE68A', backgroundColor: '#FFFBEB' },
+  btnOutlineTextDanger: { color: '#DC2626', fontSize: 12.5, fontWeight: '700', textAlign: 'center' },
+  btnOutlineTextDebit: { color: '#B45309', fontSize: 12.5, fontWeight: '700', textAlign: 'center' },
   debitInfoBanner: {
     marginBottom: spacing.xs,
     backgroundColor: '#FFF7EC',

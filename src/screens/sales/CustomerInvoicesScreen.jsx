@@ -47,6 +47,15 @@ export default function CustomerInvoicesScreen() {
   const navigation = useNavigation();
   const route = useRoute();
   const [mode, setMode] = useState(route?.params?.mode === 'credit' ? 'credit' : 'bills');
+
+  // code start by jamshed ali - sync mode when navigated with { mode: 'credit' | 'bills' }
+  useEffect(() => {
+    if (route?.params?.mode === 'credit' || route?.params?.mode === 'bills') {
+      setMode(route.params.mode);
+      setActiveTab('all');
+    }
+  }, [route?.params?.mode]);
+  // code end by jamshed ali
   const isCreditMode = mode === 'credit';
   const TABS = isCreditMode ? CREDIT_TABS : BILL_TABS;
 
@@ -229,9 +238,9 @@ export default function CustomerInvoicesScreen() {
           {cn ? (
             <Text style={invState === 'draft' || invState === 'confirm' ? styles.listActionDraft : styles.listActionPaid}>
               {invState === 'draft'
-                ? `✏️ Draft Credit Note${item.creditNoteType === 'value_wise' ? ' · Value Wise' : item.creditNoteType === 'product_wise' ? ' · Product Wise' : ''} (Tap to edit / confirm) ›`
+                ? `✏️ Draft Credit Note${item.creditNoteType === 'value_wise' ? ' · Value Wise' : item.creditNoteType === 'product_wise' ? ' · Product Wise' : ''} (Tap to edit / validate) ›`
                 : invState === 'confirm'
-                ? '🚚 Confirmed · Receipt At Gate created (Tap to validate) ›'
+                ? '✓ Confirmed (Tap to validate) ›'
                 : invState === 'cancelled'
                 ? '✕ Cancelled ›'
                 : '✓ Posted · View Credit Note & Voucher ›'}
@@ -380,18 +389,21 @@ export default function CustomerInvoicesScreen() {
               </TouchableOpacity>
             )}
           </View>
-          {!isCreditMode && (
-            <TouchableOpacity
-              style={styles.directCreateBtn}
-              activeOpacity={0.85}
-              onPress={() =>
-                navigation.navigate(navigationScreen.CUSTOMER_INVOICE_DETAIL, {
-                  isNew: true,
-                })
-              }>
-              <Text style={styles.directCreateBtnText}>+ Create Invoice</Text>
-            </TouchableOpacity>
-          )}
+          {/* code start by jamshed ali - direct Create Credit Note / Invoice button (Odoo style) */}
+          <TouchableOpacity
+            style={styles.directCreateBtn}
+            activeOpacity={0.85}
+            onPress={() =>
+              navigation.navigate(navigationScreen.CUSTOMER_INVOICE_DETAIL, {
+                isNew: true,
+                ...(isCreditMode ? { isCreditNote: true, moveType: 'out_refund' } : {}),
+              })
+            }>
+            <Text style={styles.directCreateBtnText}>
+              {isCreditMode ? '+ Create Credit Note' : '+ Create Invoice'}
+            </Text>
+          </TouchableOpacity>
+          {/* code end by jamshed ali */}
         </View>
 
         {/* Customer Bills | Credit Notes */}
@@ -521,19 +533,22 @@ export default function CustomerInvoicesScreen() {
                 {searchQuery
                   ? 'No documents match your search criteria.'
                   : isCreditMode
-                  ? 'Open a validated customer bill and tap "Add Credit Note" to create one.'
+                  ? 'Create a credit note directly, or open a validated customer bill and tap "Add Credit Note".'
                   : 'Create a customer invoice directly, or approve a Sales Order.'}
               </Text>
-              {!isCreditMode && !searchQuery && (
+              {!searchQuery && (
                 <TouchableOpacity
                   style={styles.emptyDirectBtn}
                   activeOpacity={0.85}
                   onPress={() =>
                     navigation.navigate(navigationScreen.CUSTOMER_INVOICE_DETAIL, {
                       isNew: true,
+                      ...(isCreditMode ? { isCreditNote: true, moveType: 'out_refund' } : {}),
                     })
                   }>
-                  <Text style={styles.emptyDirectBtnText}>+ Create Invoice</Text>
+                  <Text style={styles.emptyDirectBtnText}>
+                    {isCreditMode ? '+ Create Credit Note' : '+ Create Invoice'}
+                  </Text>
                 </TouchableOpacity>
               )}
             </View>

@@ -68,15 +68,19 @@ export default function ArrayField({ field, value, onChange }) {
             )}
           </View>
 
-          {field.itemFields.map(subField => (
-            <FormField
-              key={subField.name}
-              field={subField}
-              value={item[subField.name]}
-              formValues={item}
-              onChange={(val, extra) => updateItem(index, subField.name, val, extra)}
-            />
-          ))}
+          {/* code start by jamshed ali - skip hidden sub-fields in array cards */}
+          {field.itemFields
+            .filter(subField => !subField.hidden && subField.type !== 'hidden')
+            .map(subField => (
+              <FormField
+                key={subField.name}
+                field={subField}
+                value={item[subField.name]}
+                formValues={item}
+                onChange={(val, extra) => updateItem(index, subField.name, val, extra)}
+              />
+            ))}
+          {/* code end by jamshed ali */}
         </View>
       ))}
 

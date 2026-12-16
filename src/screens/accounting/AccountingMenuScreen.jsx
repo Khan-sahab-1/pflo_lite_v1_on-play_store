@@ -75,13 +75,7 @@ const DEFAULT_ACCOUNTING_MODULES = [
     key: 'account-groups',
     title: 'Account Groups',
     icon: '🗂️',
-    subtitle: 'Prefix-based hierarchy (e.g. 10 Current Assets)',
-  },
-  {
-    key: 'account-types',
-    title: 'Account Types',
-    icon: '🏷️',
-    subtitle: 'Regular, Receivable, Payable, Liquidity',
+    subtitle: 'Nature (Income, Expense, Liabilities, Assets) & Primary hierarchy',
   },
   {
     key: 'taxes',
@@ -106,7 +100,7 @@ const DEFAULT_ACCOUNTING_MODULES = [
 export default function AccountingMenuScreen({ navigation }) {
   const keys = Array.isArray(ACCOUNTING_MENU) && ACCOUNTING_MENU.length > 0
     ? ACCOUNTING_MENU
-    : ['account-accounts', 'account-groups', 'account-types', 'taxes', 'payment-terms'];
+    : ['account-accounts', 'account-groups', 'taxes', 'payment-terms'];
 
   const masterDataModules = keys.map(key => {
     const fromConfig = getEntity(key);

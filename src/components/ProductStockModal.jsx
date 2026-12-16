@@ -21,6 +21,9 @@ export default function ProductStockModal({
   productId,
   product,
   onClose,
+  // code start by jamshed ali - optional Move History shortcut
+  onOpenMoveHistory,
+  // code end by jamshed ali
 }) {
   const [loading, setLoading] = useState(false);
   const [data, setData] = useState(null);
@@ -181,6 +184,26 @@ export default function ProductStockModal({
               <Text style={styles.metricSub}>{prodInfo.uom || 'Units'}</Text>
             </View>
           </View>
+
+          {/* code start by jamshed ali - Jump to Product Move History (In/Out) */}
+          {typeof onOpenMoveHistory === 'function' ? (
+            <TouchableOpacity
+              style={styles.moveHistoryBanner}
+              onPress={onOpenMoveHistory}
+              activeOpacity={0.75}>
+              <Text style={styles.moveHistoryBannerIcon}>⇄</Text>
+              <View style={styles.flex1}>
+                <Text style={styles.moveHistoryBannerTitle}>
+                  View Move History (Incoming / Outgoing)
+                </Text>
+                <Text style={styles.moveHistoryBannerSub}>
+                  All receipts, deliveries & stock transfers
+                </Text>
+              </View>
+              <Text style={styles.moveHistoryBannerLink}>Open ›</Text>
+            </TouchableOpacity>
+          ) : null}
+          {/* code end by jamshed ali */}
 
           {/* Error Banner */}
           {error ? (
@@ -668,5 +691,38 @@ const styles = StyleSheet.create({
   flex1: {
     flex: 1,
   },
+  // code start by jamshed ali - Move History Banner styles
+  moveHistoryBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: colors.primaryLight,
+    borderWidth: 1,
+    borderColor: colors.border,
+    borderRadius: radius.md,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.sm + 2,
+    marginBottom: spacing.md,
+  },
+  moveHistoryBannerIcon: {
+    fontSize: 18,
+    color: colors.primary,
+    marginRight: spacing.sm,
+    fontWeight: '700',
+  },
+  moveHistoryBannerTitle: {
+    ...typography.captionBold,
+    color: colors.text,
+  },
+  moveHistoryBannerSub: {
+    fontSize: 11,
+    color: colors.textMuted,
+    marginTop: 1,
+  },
+  moveHistoryBannerLink: {
+    ...typography.captionBold,
+    color: colors.primary,
+    marginLeft: spacing.sm,
+  },
+  // code end by jamshed ali
 });
 

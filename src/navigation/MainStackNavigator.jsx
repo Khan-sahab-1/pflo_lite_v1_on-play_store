@@ -42,6 +42,9 @@ import CustomerInvoicesScreen from '../screens/sales/CustomerInvoicesScreen';
 import CustomerInvoiceDetailScreen from '../screens/sales/CustomerInvoiceDetailScreen';
 import UsersListScreen from '../screens/settings/UsersListScreen';
 import UserFormScreen from '../screens/settings/UserFormScreen';
+// code start by jamshed ali - Company settings screen import
+import CompanySettingsScreen from '../screens/settings/CompanySettingsScreen';
+// code end by jamshed ali
 import AccessGuard from '../components/AccessGuard';
 
 const Stack = createNativeStackNavigator();
@@ -172,6 +175,13 @@ export default function MainStackNavigator() {
         component={Settings}
         options={{ title: 'Settings' }}
       />
+      {/* code start by jamshed ali - Company settings screen under Settings */}
+      <Stack.Screen
+        name={navigationScreen.COMPANY_SETTINGS}
+        component={CompanySettingsScreen}
+        options={{ title: 'Company' }}
+      />
+      {/* code end by jamshed ali */}
       <Stack.Screen
         name="UsersList"
         component={UsersListScreen}

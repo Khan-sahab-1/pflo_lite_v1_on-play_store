@@ -176,6 +176,9 @@ export default function PurchaseOrderform({ navigation, route }) {
 
     if (activeDateField === 'orderDate') {
       setOrderDate(formattedDate);
+      // code start by jamshed ali - refresh HSN + state taxes when orderDate changes
+      refreshLineTaxes(vendor?.value, formattedDate);
+      // code end by jamshed ali
     } else if (activeDateField === 'deliveryDate') {
       setDeliveryDate(formattedDate);
     }
@@ -303,9 +306,9 @@ export default function PurchaseOrderform({ navigation, route }) {
     setPickerModal(p => ({ ...p, visible: false }));
   };
 
-  const loadLineTaxes = (lineId, productId, vendorId) => {
+  const loadLineTaxes = (lineId, productId, vendorId, dateOverride) => {
     productTaxesApi
-      .get(productId, orderDate, vendorId)
+      .get(productId, dateOverride || orderDate, vendorId)
       .then(res => {
         // Missing IGST / CGST+SGST tax for this vendor's state (not the "no GSTIN" info).
         if (res?.purchaseNote && /^No /.test(res.purchaseNote)) Alert.alert('GST', res.purchaseNote);
@@ -320,9 +323,9 @@ export default function PurchaseOrderform({ navigation, route }) {
       .catch(() => {});
   };
 
-  const refreshLineTaxes = vendorId => {
+  const refreshLineTaxes = (vendorId, dateOverride) => {
     lines.forEach(l => {
-      if (l.productId) loadLineTaxes(l.id, l.productId, vendorId);
+      if (l.productId) loadLineTaxes(l.id, l.productId, vendorId, dateOverride);
     });
   };
 
@@ -440,15 +443,15 @@ export default function PurchaseOrderform({ navigation, route }) {
         const updated = await purchaseOrdersApi.update(currentOrder.id, payload);
         setCurrentOrder(updated);
         Alert.alert(
-          'Draft Updated',
-          'Purchase Order draft has been updated.\n\nPress "Confirm Order" to generate official PO Number.',
+          'Draft Saved',
+          'Purchase Order draft has been updated. Press "Validate" to confirm the order and generate Vendor Bill & Stock Receipt.',
         );
       } else {
         const created = await purchaseOrdersApi.create(payload);
         setCurrentOrder(created);
         Alert.alert(
-          'Draft Created!',
-          'Purchase Order created successfully as Draft.\n\nOfficial PO Number will be generated when you press "Confirm Order".',
+          'Draft Saved',
+          'Purchase Order saved as Draft. Press "Validate" to confirm the order and generate Vendor Bill & Stock Receipt.',
           [
             {
               text: 'OK',
@@ -463,54 +466,18 @@ export default function PurchaseOrderform({ navigation, route }) {
     }
   };
 
-  // Confirm Order (Generates Official PO Number, stays in draft)
-  const handleConfirmOrder = async () => {
+  // code start by jamshed ali - direct Validate PO (generates PO #, Vendor Bill & Stock Receipt without admin approval)
+  const handleValidateOrder = async () => {
     if (!currentOrder?.id) return;
     setActionLoading(true);
     try {
-      const updated = await purchaseOrdersApi.confirm(currentOrder.id);
-      setCurrentOrder(updated);
-      Alert.alert(
-        'Order Confirmed!',
-        `Official Purchase Order ${updated?.name || ''} generated successfully!\n\nYou can now send it for approval.`,
-      );
-    } catch (err) {
-      Alert.alert('Error', err?.response?.data?.message || 'Failed to confirm order');
-    } finally {
-      setActionLoading(false);
-    }
-  };
-
-  // Send for Approval (transitions state to to_approve)
-  const handleSendForApproval = async () => {
-    if (!currentOrder?.id) return;
-    setActionLoading(true);
-    try {
-      const updated = await purchaseOrdersApi.sendForApproval(currentOrder.id);
-      setCurrentOrder(updated);
-      Alert.alert(
-        'Sent for Approval!',
-        `Purchase Order ${updated?.name || ''} submitted for Manager / Admin approval.`,
-      );
-    } catch (err) {
-      Alert.alert('Error', err?.response?.data?.message || 'Failed to send for approval');
-    } finally {
-      setActionLoading(false);
-    }
-  };
-
-  // Admin Approve Order -> Direct Vendor Bill & Stock Receipt
-  const handleApproveOrder = async () => {
-    if (!currentOrder?.id) return;
-    setActionLoading(true);
-    try {
-      const res = await purchaseOrdersApi.approve(currentOrder.id);
+      const res = await purchaseOrdersApi.validate(currentOrder.id);
       setCurrentOrder(res);
       const bill = res?.vendorBill;
       const picking = res?.stockPicking;
       Alert.alert(
-        'PO Approved!',
-        `PO ${res.name} approved!\n\n🧾 Vendor Bill: ${bill?.billNumber || 'Draft Bill'}\n📦 Stock Receipt: ${picking?.name || 'Created'}\n\nInventory moves & Accounting entries are ready!`,
+        'PO Validated!',
+        `PO ${res.name} validated!\n\n🧾 Vendor Bill: ${bill?.billNumber || 'Draft Bill'}\n📦 Stock Receipt: ${picking?.name || 'Created'}\n\nInventory moves & Accounting entries are ready!`,
         [
           { text: 'Stay Here', style: 'cancel' },
           {
@@ -529,11 +496,12 @@ export default function PurchaseOrderform({ navigation, route }) {
         ]
       );
     } catch (err) {
-      Alert.alert('Error', err?.response?.data?.message || 'Failed to approve PO');
+      Alert.alert('Error', err?.response?.data?.message || 'Failed to validate PO');
     } finally {
       setActionLoading(false);
     }
   };
+  // code end by jamshed ali
 
   const handleReceiveGoods = async () => {
     if (!currentOrder?.id) return;
@@ -599,34 +567,17 @@ export default function PurchaseOrderform({ navigation, route }) {
               <Text style={styles.stepperTitle}>
                 {currentOrder?.name && !currentOrder.name.startsWith('RFQ')
                   ? currentOrder.name
-                  : ''}
+                  : 'Purchase Order (Draft)'}
               </Text>
               <StateBadge state={currentState} />
             </View>
 
+            {/* code start by jamshed ali - 2-step Draft -> Validated stepper without To Approve */}
             <View style={styles.stepTrack}>
               <View style={[styles.stepDot, styles.stepActive]}>
                 <Text style={styles.stepDotNum}>1</Text>
               </View>
               <Text style={styles.stepLabel}>Draft</Text>
-
-              <View
-                style={[
-                  styles.stepLine,
-                  (currentState === 'to_approve' || currentState === 'approved') &&
-                    styles.stepLineActive,
-                ]}
-              />
-
-              <View
-                style={[
-                  styles.stepDot,
-                  (currentState === 'to_approve' || currentState === 'approved') &&
-                    styles.stepActive,
-                ]}>
-                <Text style={styles.stepDotNum}>2</Text>
-              </View>
-              <Text style={styles.stepLabel}>To Approve</Text>
 
               <View
                 style={[
@@ -642,8 +593,9 @@ export default function PurchaseOrderform({ navigation, route }) {
                 ]}>
                 <Text style={styles.stepDotNum}>✓</Text>
               </View>
-              <Text style={styles.stepLabel}>Approved</Text>
+              <Text style={styles.stepLabel}>Validated</Text>
             </View>
+            {/* code end by jamshed ali */}
 
             {/* Direct Bill Linked Button */}
             {currentOrder?.vendorBill && (
@@ -1022,57 +974,36 @@ export default function PurchaseOrderform({ navigation, route }) {
           />
         </View>
 
-        {/* ACTION BUTTONS */}
+        {/* code start by jamshed ali - direct Save Draft then Validate flow (admin approve removed) */}
         <View style={styles.footerActions}>
           {!isEditing && (
             <Button
-              title="Create Purchase Order"
+              title="Save Draft"
               loading={submitting}
               onPress={handleSaveDraft}
             />
           )}
 
-          {isEditing && currentState === 'draft' && !currentOrder?.name && (
+          {isEditing && (currentState === 'draft' || currentState === 'to_approve') && (
             <View style={{ gap: spacing.sm }}>
               <Button
-                title="Confirm Order"
+                title="Validate ✓"
+                variant="secondary"
                 loading={actionLoading}
-                onPress={handleConfirmOrder}
+                onPress={handleValidateOrder}
               />
-              <Button
-                title="Save Draft Changes"
-                variant="outline"
-                loading={submitting}
-                onPress={handleSaveDraft}
-              />
+              {currentState === 'draft' && (
+                <Button
+                  title="Save Draft Changes"
+                  variant="outline"
+                  loading={submitting}
+                  onPress={handleSaveDraft}
+                />
+              )}
             </View>
-          )}
-
-          {isEditing && currentState === 'draft' && Boolean(currentOrder?.name) && (
-            <View style={{ gap: spacing.sm }}>
-              <Button
-                title="Send for Approval →"
-                loading={actionLoading}
-                onPress={handleSendForApproval}
-              />
-              <Button
-                title="Save Draft Changes"
-                variant="outline"
-                loading={submitting}
-                onPress={handleSaveDraft}
-              />
-            </View>
-          )}
-
-          {isEditing && currentState === 'to_approve' && (
-            <Button
-              title="Admin Approve (Generate Direct Bill) ✓"
-              variant="secondary"
-              loading={actionLoading}
-              onPress={handleApproveOrder}
-            />
           )}
         </View>
+        {/* code end by jamshed ali */}
       </ScrollView>
 
       {/* Dynamic Master Data Picker Modal */}
@@ -1480,10 +1411,12 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     color: colors.text,
   },
+  // code start by jamshed ali - prevent tax badge horizontal overflow by wrapping inside card width
   lineTaxRow: {
     flexDirection: 'row',
-    alignItems: 'center',
+    alignItems: 'flex-start',
     justifyContent: 'space-between',
+    gap: 8,
     marginTop: spacing.xs + 4,
     paddingTop: spacing.xs,
     borderTopWidth: StyleSheet.hairlineWidth,
@@ -1503,30 +1436,40 @@ const styles = StyleSheet.create({
     fontWeight: '600',
   },
   selectedTaxBadge: {
+    flex: 1,
+    minWidth: 0,
     flexDirection: 'row',
     alignItems: 'center',
+    justifyContent: 'space-between',
     backgroundColor: '#E0F2FE',
     paddingHorizontal: 8,
-    paddingVertical: 4,
+    paddingVertical: 5,
     borderRadius: radius.xs,
     borderWidth: 1,
     borderColor: '#BAE6FD',
   },
   taxBadgeContent: {
+    flex: 1,
+    minWidth: 0,
     flexDirection: 'row',
+    flexWrap: 'wrap',
     alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 4,
   },
   selectedTaxText: {
+    flexShrink: 1,
     fontSize: 11,
     fontWeight: '700',
     color: '#0369A1',
   },
   selectedTaxSub: {
+    flexShrink: 0,
     fontSize: 11,
     fontWeight: '600',
     color: '#0284C7',
-    marginLeft: 4,
   },
+  // code end by jamshed ali
   clearTaxBtn: {
     marginLeft: 6,
     paddingHorizontal: 4,

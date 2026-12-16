@@ -17,6 +17,7 @@ function relatedLabel(relationKey, record) {
   const secondary = relatedEntity?.secondaryField;
   const label =
     record.completeName || record[primary] || (secondary ? record[secondary] : null) || record.name || record.id;
+  if (relatedEntity?.uppercaseLabel) return String(label).toUpperCase();
   return relatedEntity?.capitalizeLabel ? capitalizeWords(label) : label;
 }
 
@@ -166,7 +167,10 @@ export function validateRequired(entity, values) {
   const isEmpty = (field, v) =>
     field.type === 'relation'
       ? !v?.id
-      : v === null || v === undefined || v === '' || (Array.isArray(v) && v.length === 0);
+      : v === null ||
+        v === undefined ||
+        (typeof v === 'string' ? v.trim() === '' : v === '') ||
+        (Array.isArray(v) && v.length === 0);
   // Required fields inside array rows, e.g. "Tax Details 1: Tax Name".
   const rowMissing = [];
   entity.fields.forEach(field => {

@@ -113,7 +113,9 @@ export default function LoginScreen() {
     try {
       await login(email.trim(), password);
     } catch (e) {
-      setError(getErrorMessage(e) || 'Invalid email or password.');
+      // started by jamshed regitration and login fix
+      setError(getErrorMessage(e));
+      // end by jamshed regitration and login fix
     } finally {
       setLoading(false);
     }
@@ -122,6 +124,26 @@ export default function LoginScreen() {
   const handleSignUp = async () => {
     if (!companyName.trim()) {
       setError('Please enter your company name.');
+      return;
+    }
+    if (!street.trim()) {
+      setError('Please enter registered street address.');
+      return;
+    }
+    if (!country.trim()) {
+      setError('Please select country.');
+      return;
+    }
+    if (!stateName.trim()) {
+      setError('Please select state.');
+      return;
+    }
+    if (!city.trim()) {
+      setError('Please select city.');
+      return;
+    }
+    if (!zip.trim()) {
+      setError('Please enter zip / pincode.');
       return;
     }
     if (!userName.trim()) {
@@ -160,7 +182,9 @@ export default function LoginScreen() {
         zip: zip.trim() || undefined,
       });
     } catch (e) {
-      setError(getErrorMessage(e) || 'Registration failed. Please try again.');
+      // started by jamshed regitration and login fix
+      setError(getErrorMessage(e));
+      // end by jamshed regitration and login fix
     } finally {
       setLoading(false);
     }
@@ -416,12 +440,15 @@ export default function LoginScreen() {
 
                 {/* Address Fields */}
                 <View style={styles.inputGroup}>
-                  <Text style={styles.label}>Registered Street Address</Text>
+                  <Text style={styles.label}>Registered Street Address *</Text>
                   <View style={styles.inputWrapper}>
                     <Text style={styles.inputIcon}>📍</Text>
                     <TextInput
                       value={street}
-                      onChangeText={setStreet}
+                      onChangeText={val => {
+                        setStreet(val);
+                        if (error) setError(null);
+                      }}
                       placeholder="123 Tech Park, Phase 1"
                       placeholderTextColor="#94A3B8"
                       style={styles.textInput}
@@ -431,7 +458,7 @@ export default function LoginScreen() {
 
                 <View style={styles.twoColRow}>
                   <View style={[styles.inputGroup, { flex: 1, marginRight: 8 }]}>
-                    <Text style={styles.label}>Country</Text>
+                    <Text style={styles.label}>Country *</Text>
                     <GeoSelect
                       kind="country"
                       value={country}
@@ -441,13 +468,14 @@ export default function LoginScreen() {
                           setCity('');
                         }
                         setCountry(val || '');
+                        if (error) setError(null);
                       }}
                       placeholder="India"
                       style={styles.geoInput}
                     />
                   </View>
                   <View style={[styles.inputGroup, { flex: 1, marginLeft: 8 }]}>
-                    <Text style={styles.label}>State</Text>
+                    <Text style={styles.label}>State *</Text>
                     <GeoSelect
                       kind="state"
                       value={stateName}
@@ -455,6 +483,7 @@ export default function LoginScreen() {
                       onChange={val => {
                         if (val !== stateName) setCity('');
                         setStateName(val || '');
+                        if (error) setError(null);
                       }}
                       placeholder="Maharashtra"
                       style={styles.geoInput}
@@ -464,23 +493,29 @@ export default function LoginScreen() {
 
                 <View style={styles.twoColRow}>
                   <View style={[styles.inputGroup, { flex: 1, marginRight: 8 }]}>
-                    <Text style={styles.label}>City</Text>
+                    <Text style={styles.label}>City *</Text>
                     <GeoSelect
                       kind="city"
                       value={city}
                       country={country}
                       state={stateName}
-                      onChange={val => setCity(val || '')}
+                      onChange={val => {
+                        setCity(val || '');
+                        if (error) setError(null);
+                      }}
                       placeholder="Mumbai"
                       style={styles.geoInput}
                     />
                   </View>
                   <View style={[styles.inputGroup, { flex: 1, marginLeft: 8 }]}>
-                    <Text style={styles.label}>Zip / Pincode</Text>
+                    <Text style={styles.label}>Zip / Pincode *</Text>
                     <View style={styles.inputWrapper}>
                       <TextInput
                         value={zip}
-                        onChangeText={setZip}
+                        onChangeText={val => {
+                          setZip(val);
+                          if (error) setError(null);
+                        }}
                         placeholder="400001"
                         placeholderTextColor="#94A3B8"
                         keyboardType="numeric"

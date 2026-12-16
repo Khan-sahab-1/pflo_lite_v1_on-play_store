@@ -197,10 +197,10 @@ export default function Purchasedeshboard() {
         </View>
       </Touchable>
 
-      {/* Module 3: Debit Notes (vendor refunds) */}
-      {/* <Touchable
+      {/* Module 3: Debit Notes (vendor refunds) - uncommented by jamshed ali */}
+      <Touchable
         onPress={() => navigation.navigate(navigationScreen.VENDORS_BILLS, { mode: 'debit' })}
-        label=""
+        label="Debit Notes"
         style={styles.moduleCardOuter}>
         <View style={[styles.moduleCard, shadows.sm]}>
           <View style={[styles.iconBox, { backgroundColor: '#FFF7EC' }]}>
@@ -211,12 +211,12 @@ export default function Purchasedeshboard() {
               <Text style={styles.moduleTitle}>Debit Notes</Text>
             </View>
             <Text style={styles.moduleDesc}>
-              Vendor refunds against bills: draft, confirm (Dispatch), validate.
+              Vendor refunds against bills: draft, validate.
             </Text>
           </View>
           <Text style={styles.chevron}>›</Text>
         </View>
-      </Touchable> */}
+      </Touchable>
 
       {/* Master Data Section */}
       <Text style={[styles.sectionHeading, { marginTop: spacing.lg }]}>MASTER DATA</Text>

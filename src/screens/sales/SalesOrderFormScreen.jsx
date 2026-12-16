@@ -410,12 +410,13 @@ export default function SalesOrderFormScreen({ navigation, route }) {
     );
   };
 
-  /** Customer changed: each product line gets the taxes that fit the new customer's state. */
-  const refreshLineTaxes = partnerId => {
+  /** Customer or orderDate changed: each product line gets the taxes that fit HSN + state on that date. */
+  const refreshLineTaxes = (partnerId, dateOverride) => {
+    const effectiveDate = dateOverride || orderDate;
     lines.forEach(l => {
       if (!l.productId) return;
       productTaxesApi
-        .get(l.productId, orderDate, partnerId)
+        .get(l.productId, effectiveDate, partnerId)
         .then(res => {
           setLines(prev =>
             prev.map(x =>
@@ -448,7 +449,12 @@ export default function SalesOrderFormScreen({ navigation, route }) {
 
   const handleConfirmDate = date => {
     const dStr = date.toISOString().split('T')[0];
-    if (activeDateField === 'orderDate') setOrderDate(dStr);
+    if (activeDateField === 'orderDate') {
+      setOrderDate(dStr);
+      // code start by jamshed ali - refresh HSN + state taxes when orderDate changes
+      refreshLineTaxes(customer?.value, dStr);
+      // code end by jamshed ali
+    }
     else if (activeDateField === 'deliveryDate') setDeliveryDate(dStr);
     else if (activeDateField === 'clientPoDate') setClientPoDate(dStr);
     hideDatePicker();
@@ -587,47 +593,17 @@ export default function SalesOrderFormScreen({ navigation, route }) {
     try {
       if (currentOrder?.id) {
         const updated = await salesApi.updateOrder(currentOrder.id, payload);
-        if (sendImmediately) {
-          await salesApi.sendForApproval(currentOrder.id);
-          const fullOrder = await salesApi.getOrderDetail(currentOrder.id);
-          setCurrentOrder(fullOrder);
-          Alert.alert('Success', `Sales Order ${fullOrder.soNumber || fullOrder.name} updated and sent for approval!`);
-        } else {
-          setCurrentOrder(updated);
-          Alert.alert('Draft Saved', 'Sales Order draft has been updated successfully.');
-        }
+        setCurrentOrder(updated);
+        Alert.alert('Draft Saved', 'Sales Order draft has been updated. Press "Validate" to confirm.');
       } else {
         const created = await salesApi.createOrder(payload);
-        if (sendImmediately && created?.id) {
-          await salesApi.sendForApproval(created.id);
-          const fullOrder = await salesApi.getOrderDetail(created.id);
-          setCurrentOrder(fullOrder);
-          Alert.alert('Success', `Sales Order ${fullOrder.soNumber || fullOrder.name} created and sent for approval!`);
-        } else {
-          setCurrentOrder(created);
-          Alert.alert('Draft Created', 'Sales Order created as Draft Quotation.');
-        }
+        setCurrentOrder(created);
+        Alert.alert('Draft Saved', 'Sales Order saved as Draft. Press "Validate" to confirm.');
       }
     } catch (err) {
       Alert.alert('Error', err?.response?.data?.message || err?.message || 'Failed to save Sales Order');
     } finally {
       setSubmitting(false);
-    }
-  };
-
-  // Send for Approval
-  const handleSendForApproval = async () => {
-    if (!currentOrder?.id) return;
-    setActionLoading(true);
-    try {
-      await salesApi.sendForApproval(currentOrder.id);
-      const updated = await salesApi.getOrderDetail(currentOrder.id);
-      setCurrentOrder(updated);
-      Alert.alert('Sent for Approval!', `Sales Order ${updated.soNumber || updated.name} submitted for management approval.`);
-    } catch (err) {
-      Alert.alert('Error', err?.response?.data?.message || 'Failed to send for approval');
-    } finally {
-      setActionLoading(false);
     }
   };
 
@@ -648,19 +624,18 @@ export default function SalesOrderFormScreen({ navigation, route }) {
     });
   };
 
-  // Confirm (Approve) the quotation. This creates the delivery order only;
-  // invoices are created afterwards with "Create Invoice" (Odoo flow).
-  const handleApproveOrder = async () => {
+  // code start by jamshed ali - direct Validate SO (confirm without admin approval step)
+  const handleValidateOrder = async () => {
     if (!currentOrder?.id) return;
     setActionLoading(true);
     try {
       const res = await withGstinWarning(proceed =>
-        salesApi.approveOrder(currentOrder.id, { gstinWarningProceed: proceed }),
+        salesApi.confirmOrder(currentOrder.id, { gstinWarningProceed: proceed }),
       );
       if (!res) return;
       applyOrder(res);
       Alert.alert(
-        'Sales Order Confirmed',
+        'Sales Order Validated',
         `${res.soNumber || res.name} is confirmed.\n\n📦 Delivery Order: ${res?.stockPicking?.name || 'Created'}\n\nNext step: create an invoice (full bill, partial bill or down payment).`,
         [
           { text: 'Later', style: 'cancel' },
@@ -668,11 +643,12 @@ export default function SalesOrderFormScreen({ navigation, route }) {
         ],
       );
     } catch (err) {
-      Alert.alert('Error', err?.response?.data?.message || 'Failed to confirm Sales Order');
+      Alert.alert('Error', err?.response?.data?.message || 'Failed to validate Sales Order');
     } finally {
       setActionLoading(false);
     }
   };
+  // code end by jamshed ali
 
   // ---------------------------------------------------------------------------
   // Create Invoice wizard (Odoo: "Create invoices")
@@ -1092,33 +1068,12 @@ export default function SalesOrderFormScreen({ navigation, route }) {
               <StateBadge state={currentState} />
             </View>
 
+            {/* code start by jamshed ali - 2-step Draft -> Confirmed stepper without To Approve */}
             <View style={styles.stepTrack}>
               <View style={[styles.stepDot, styles.stepActive]}>
                 <Text style={styles.stepDotNum}>1</Text>
               </View>
               <Text style={styles.stepLabel}>Draft</Text>
-
-              <View
-                style={[
-                  styles.stepLine,
-                  (currentState === 'to_approve' ||
-                    currentState === 'sent_for_approval' ||
-                    isConfirmed) &&
-                    styles.stepLineActive,
-                ]}
-              />
-
-              <View
-                style={[
-                  styles.stepDot,
-                  (currentState === 'to_approve' ||
-                    currentState === 'sent_for_approval' ||
-                    isConfirmed) &&
-                    styles.stepActive,
-                ]}>
-                <Text style={styles.stepDotNum}>2</Text>
-              </View>
-              <Text style={styles.stepLabel}>To Approve</Text>
 
               <View
                 style={[
@@ -1138,6 +1093,7 @@ export default function SalesOrderFormScreen({ navigation, route }) {
                 {currentState === 'done' ? 'Done' : 'Confirmed'}
               </Text>
             </View>
+            {/* code end by jamshed ali */}
 
             {/* Invoicing status + smart buttons (Odoo style) */}
             {isConfirmed && (
@@ -1660,51 +1616,37 @@ export default function SalesOrderFormScreen({ navigation, route }) {
           />
         </View>
 
-        {/* ACTION BUTTONS (Exact PO Form Actions) */}
+        {/* code start by jamshed ali - direct Save as Draft then Validate flow (admin approve removed) */}
         <View style={styles.footerActions}>
           {!isEditing && (
-            <View style={{ gap: spacing.sm }}>
-              <Button
-                title="Create Sales Order"
-                loading={submitting}
-                onPress={() => handleSave(false)}
-              />
-              <Button
-                title="Save & Send for Approval →"
-                variant="outline"
-                loading={submitting}
-                onPress={() => handleSave(true)}
-              />
-            </View>
+            <Button
+              title="Save Draft"
+              loading={submitting}
+              onPress={() => handleSave(false)}
+            />
           )}
 
-          {isEditing && currentState === 'draft' && (
-            <View style={{ gap: spacing.sm }}>
-              <Button
-                title="Send for Approval →"
-                loading={actionLoading}
-                onPress={handleSendForApproval}
-              />
-              <Button
-                title="Save Draft Changes"
-                variant="outline"
-                loading={submitting}
-                onPress={() => handleSave(false)}
-              />
-            </View>
-          )}
-
-          {isEditing && (currentState === 'to_approve' || currentState === 'sent_for_approval') && (
-            <View style={{ gap: spacing.sm }}>
-              {/* Only draft quotations can be edited, so no "Save" here */}
-              <Button
-                title="Approve & Confirm Order ✓"
-                variant="secondary"
-                loading={actionLoading}
-                onPress={handleApproveOrder}
-              />
-            </View>
-          )}
+          {isEditing &&
+            (currentState === 'draft' ||
+              currentState === 'to_approve' ||
+              currentState === 'sent_for_approval') && (
+              <View style={{ gap: spacing.sm }}>
+                <Button
+                  title="Validate ✓"
+                  variant="secondary"
+                  loading={actionLoading}
+                  onPress={handleValidateOrder}
+                />
+                {currentState === 'draft' && (
+                  <Button
+                    title="Save Draft Changes"
+                    variant="outline"
+                    loading={submitting}
+                    onPress={() => handleSave(false)}
+                  />
+                )}
+              </View>
+            )}
 
           {isEditing && currentState === 'approved' && (
             <View style={{ gap: spacing.sm }}>
@@ -2697,21 +2639,29 @@ const styles = StyleSheet.create({
     paddingVertical: 4,
     marginTop: 2,
   },
+  // code start by jamshed ali - wrap long tax badge text cleanly without clipping amount
   taxBadgeContent: {
     flex: 1,
+    minWidth: 0,
     flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
     justifyContent: 'space-between',
+    gap: 4,
   },
   selectedTaxText: {
+    flexShrink: 1,
     fontSize: 11,
     fontWeight: '700',
     color: '#166534',
   },
   selectedTaxSub: {
+    flexShrink: 0,
     fontSize: 11,
     fontWeight: '700',
     color: '#166534',
   },
+  // code end by jamshed ali
   clearTaxBtn: {
     marginLeft: 8,
   },

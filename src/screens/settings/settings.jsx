@@ -4,13 +4,15 @@ import ScreenContainer from '../../components/ScreenContainer';
 import ListRow from '../../components/ListRow';
 import { getEntity, SETTINGS_MENU } from '../../config/entities';
 import { useAuth } from '../../context/AuthContext';
+import { navigationScreen } from '../../navigation/navigationScreen/navigationScreen';
 import { canAccessEntity } from '../../utils/access';
 import { colors, radius, spacing, typography } from '../../theme/theme';
 
 export default function SettingsScreen({ navigation }) {
   const { user } = useAuth();
 
-  const sections = (SETTINGS_MENU || [])
+  // code start by jamshed ali - add Company tab/section in Settings
+  const entitySections = (SETTINGS_MENU || [])
     .map(section => {
       // Users & Access only for management; other entities by module access.
       const items = (section.data || [])
@@ -23,6 +25,23 @@ export default function SettingsScreen({ navigation }) {
       };
     })
     .filter(section => section.data.length > 0);
+
+  const sections = [
+    {
+      title: 'Company',
+      data: [
+        {
+          key: 'company-profile',
+          icon: '🏢',
+          title: 'Company',
+          subtitle: 'Manage company details, address, GSTIN & currency',
+          screen: navigationScreen.COMPANY_SETTINGS,
+        },
+      ],
+    },
+    ...entitySections,
+  ];
+  // code end by jamshed ali
 
   return (
     <ScreenContainer>
@@ -47,12 +66,15 @@ export default function SettingsScreen({ navigation }) {
               icon={item.icon || '📄'}
               title={item.title || 'Untitled'}
               subtitle={
-                item.key === 'users'
+                item.subtitle ||
+                (item.key === 'users'
                   ? 'Manage company users & access rights'
-                  : `Manage ${(item.title || '').toLowerCase()}`
+                  : `Manage ${(item.title || '').toLowerCase()}`)
               }
               onPress={() => {
-                if (item.key === 'users') {
+                if (item.screen) {
+                  navigation.navigate(item.screen);
+                } else if (item.key === 'users') {
                   navigation.navigate('UsersList');
                 } else {
                   navigation.navigate('EntityList', { entityKey: item.key });
