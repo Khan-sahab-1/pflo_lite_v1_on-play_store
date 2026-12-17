@@ -1536,6 +1536,9 @@ export default function CustomerInvoiceDetailScreen({ route, navigation }) {
                                   visible: true,
                                   title: 'Select Product',
                                   relation: 'products',
+                                  // started by jamshed ali - 2026-12-17 only show Can be Sold products on Customer Invoice
+                                  params: { canBeSold: true },
+                                  // end by jamshed ali - 2026-12-17
                                   field: 'lineProduct',
                                   lineIndex: idx,
                                   selectedValue: l.productId,

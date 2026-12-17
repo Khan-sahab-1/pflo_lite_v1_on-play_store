@@ -487,7 +487,7 @@ export default function InventoryAdjustmentFormScreen({ navigation }) {
             <View style={{ flex: 1 }}>
               <Text style={styles.cardHeader}>Inventory Lines (Real Quantity)</Text>
               <Text style={styles.cardHeaderSub}>
-                Odoo-style physical count verification
+                 physical count verification
               </Text>
             </View>
             <TouchableOpacity

@@ -42,8 +42,10 @@ import CustomerInvoicesScreen from '../screens/sales/CustomerInvoicesScreen';
 import CustomerInvoiceDetailScreen from '../screens/sales/CustomerInvoiceDetailScreen';
 import UsersListScreen from '../screens/settings/UsersListScreen';
 import UserFormScreen from '../screens/settings/UserFormScreen';
-// code start by jamshed ali - Company settings screen import
+// code start by jamshed ali - Company & Sequences settings screen imports
 import CompanySettingsScreen from '../screens/settings/CompanySettingsScreen';
+import SequencesListScreen from '../screens/settings/SequencesListScreen';
+import SequenceFormScreen from '../screens/settings/SequenceFormScreen';
 // code end by jamshed ali
 import AccessGuard from '../components/AccessGuard';
 
@@ -175,11 +177,21 @@ export default function MainStackNavigator() {
         component={Settings}
         options={{ title: 'Settings' }}
       />
-      {/* code start by jamshed ali - Company settings screen under Settings */}
+      {/* code start by jamshed ali - Company & Sequences settings screens under Settings */}
       <Stack.Screen
         name={navigationScreen.COMPANY_SETTINGS}
         component={CompanySettingsScreen}
         options={{ title: 'Company' }}
+      />
+      <Stack.Screen
+        name={navigationScreen.SEQUENCES_LIST}
+        component={SequencesListScreen}
+        options={{ title: 'Sequences' }}
+      />
+      <Stack.Screen
+        name={navigationScreen.SEQUENCE_FORM}
+        component={SequenceFormScreen}
+        options={{ title: 'Sequence' }}
       />
       {/* code end by jamshed ali */}
       <Stack.Screen

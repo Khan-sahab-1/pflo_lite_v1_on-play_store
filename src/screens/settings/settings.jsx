@@ -40,6 +40,20 @@ export default function SettingsScreen({ navigation }) {
       ],
     },
     ...entitySections,
+    // started by jamshed ali - 2026-12-17 place Configuration (Sequences) after Users & Access
+    {
+      title: 'Configuration',
+      data: [
+        {
+          key: 'sequences-config',
+          icon: '🔢',
+          title: 'Sequences',
+          subtitle: 'Configure prefixes, padding, steps & FY date ranges',
+          screen: navigationScreen.SEQUENCES_LIST,
+        },
+      ],
+    },
+    // end by jamshed ali - 2026-12-17
   ];
   // code end by jamshed ali
 
@@ -97,8 +111,8 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     paddingHorizontal: spacing.md + 4,
-    paddingTop: spacing.md,
-    paddingBottom: spacing.sm,
+    // paddingTop: spacing.md,
+    // paddingBottom: spacing.sm,
   },
   sectionTitle: {
     ...typography.tiny,

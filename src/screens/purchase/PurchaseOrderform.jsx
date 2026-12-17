@@ -813,6 +813,9 @@ export default function PurchaseOrderform({ navigation, route }) {
                         visible: true,
                         title: 'Select Product from Catalog',
                         relation: 'products',
+                        // started by jamshed ali - 2026-12-17 only show Can be Purchased products on Purchase Order
+                        params: { canBePurchased: true },
+                        // end by jamshed ali - 2026-12-17
                         field: 'product',
                         lineId: l.id,
                       })

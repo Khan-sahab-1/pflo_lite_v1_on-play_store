@@ -1435,6 +1435,9 @@ export default function SalesOrderFormScreen({ navigation, route }) {
                         visible: true,
                         title: 'Select Product from Catalog',
                         relation: 'products',
+                        // started by jamshed ali - 2026-12-17 only show Can be Sold products on Sales Order
+                        params: { canBeSold: true },
+                        // end by jamshed ali - 2026-12-17
                         field: 'product',
                         lineId: l.id,
                       })

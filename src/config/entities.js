@@ -233,7 +233,9 @@ export const ENTITIES = {
     tabs: [
       { key: 'general', label: 'General' },
       { key: 'inventory', label: 'Inventory' },
-      { key: 'accounting', label: 'Accounting' },
+      // started by jamshed ali - 2026-12-17 rename Accounting tab to Invoicing (Odoo style)
+      { key: 'invoicing', label: 'Invoicing' },
+      // end by jamshed ali - 2026-12-17
     ],
     fields: [
       // ── Header (above the tabs, like Odoo) ──
@@ -282,8 +284,9 @@ export const ENTITIES = {
         section: 'Pricing & Tax',
         params: { active: true, strict: true },
         description: 'Taxes are applied automatically from the HSN Master',
-        // HSN → taxes in effect today (latest From Date per scope).
-        fill: hsn => hsnTaxesForToday(hsn),
+        // started by jamshed ali - 2026-12-17 also pass full HSN object for Invoicing Receivables/Payables preview
+        fill: hsn => ({ ...hsnTaxesForToday(hsn), __hsnRecord: hsn || null }),
+        // end by jamshed ali - 2026-12-17
       },
       { name: 'salesPrice', label: 'Sales Price', type: 'number', default: 0, tab: 'general', section: 'Pricing & Tax' },
       {
@@ -399,14 +402,15 @@ export const ENTITIES = {
         section: 'Transfer Notes',
       },
 
-      // ── Accounting ──
+      // ── Invoicing (Receivables & Payables, gated by Can be Sold / Can be Purchased) ──
+      // started by jamshed ali - 2026-12-17 hide Income Account & Expense Account fields on Product Invoicing tab
       {
         name: 'incomeAccountId',
         label: 'Income Account',
         type: 'relation',
         relation: 'account-accounts',
-        tab: 'accounting',
-        section: 'Account Properties',
+        tab: 'invoicing',
+        hidden: true,
         placeholder: 'From product category',
       },
       {
@@ -414,10 +418,11 @@ export const ENTITIES = {
         label: 'Expense Account',
         type: 'relation',
         relation: 'account-accounts',
-        tab: 'accounting',
-        section: 'Account Properties',
+        tab: 'invoicing',
+        hidden: true,
         placeholder: 'From product category',
       },
+      // end by jamshed ali - 2026-12-17
       // code end by jamshed ali
     ],
   },

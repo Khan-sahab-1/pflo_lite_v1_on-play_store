@@ -13,6 +13,9 @@ import {
   Animated,
 } from 'react-native';
 import GeoSelect from '../../components/GeoSelect';
+// started by jamshed ali - 2026-12-17 PickerModal for super-admin Select Company step
+import PickerModal from '../../components/PickerModal';
+// end by jamshed ali - 2026-12-17
 import { useAuth } from '../../context/AuthContext';
 import { getErrorMessage } from '../../api/client';
 import { authApi } from '../../api/auth';
@@ -38,6 +41,11 @@ export default function LoginScreen() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
+  // started by jamshed ali - 2026-12-17 super-admin password-first Select Company state
+  const [companyOptions, setCompanyOptions] = useState([]);
+  const [selectedCompany, setSelectedCompany] = useState(null);
+  const [companyPickerVisible, setCompanyPickerVisible] = useState(false);
+  // end by jamshed ali - 2026-12-17
 
   // Sign Up fields
   const [userName, setUserName] = useState('');
@@ -107,11 +115,31 @@ export default function LoginScreen() {
       return;
     }
 
+    // started by jamshed ali - 2026-12-17 require company selection once super-admin password verified
+    if (companyOptions.length > 0 && !selectedCompany?.id) {
+      setError('Please select a company to continue.');
+      setCompanyPickerVisible(true);
+      return;
+    }
+    // end by jamshed ali - 2026-12-17
+
     setLoading(true);
     setError(null);
 
     try {
-      await login(email.trim(), password);
+      // started by jamshed ali - 2026-12-17 two-step super-admin login handler
+      const res = await login(email.trim(), password, selectedCompany?.id);
+      if (res?.requiresCompanySelection) {
+        const list = Array.isArray(res.companies) ? res.companies : [];
+        if (list.length === 0) {
+          setError('No active companies found.');
+        } else {
+          setCompanyOptions(list);
+          setSelectedCompany(null);
+          setCompanyPickerVisible(true);
+        }
+      }
+      // end by jamshed ali - 2026-12-17
     } catch (e) {
       // started by jamshed regitration and login fix
       setError(getErrorMessage(e));
@@ -120,6 +148,27 @@ export default function LoginScreen() {
       setLoading(false);
     }
   };
+
+  // started by jamshed ali - 2026-12-17 complete super-admin login immediately on company pick
+  const handleSelectCompany = async opt => {
+    setCompanyPickerVisible(false);
+    if (!opt?.value) return;
+    const picked = companyOptions.find(c => c.id === opt.value) || {
+      id: opt.value,
+      name: opt.label,
+    };
+    setSelectedCompany(picked);
+    setLoading(true);
+    setError(null);
+    try {
+      await login(email.trim(), password, picked.id);
+    } catch (e) {
+      setError(getErrorMessage(e));
+    } finally {
+      setLoading(false);
+    }
+  };
+  // end by jamshed ali - 2026-12-17
 
   const handleSignUp = async () => {
     if (!companyName.trim()) {
@@ -286,6 +335,12 @@ export default function LoginScreen() {
                       value={email}
                       onChangeText={(val) => {
                         setEmail(val);
+                        // started by jamshed ali - 2026-12-17 reset company selection when email changes
+                        if (companyOptions.length > 0) {
+                          setCompanyOptions([]);
+                          setSelectedCompany(null);
+                        }
+                        // end by jamshed ali - 2026-12-17
                         if (error) setError(null);
                       }}
                       placeholder="admin@example.com"
@@ -307,6 +362,12 @@ export default function LoginScreen() {
                       value={password}
                       onChangeText={(val) => {
                         setPassword(val);
+                        // started by jamshed ali - 2026-12-17 reset company selection when password changes
+                        if (companyOptions.length > 0) {
+                          setCompanyOptions([]);
+                          setSelectedCompany(null);
+                        }
+                        // end by jamshed ali - 2026-12-17
                         if (error) setError(null);
                       }}
                       placeholder="••••••••"
@@ -327,6 +388,36 @@ export default function LoginScreen() {
                   </View>
                 </View>
 
+                {/* started by jamshed ali - 2026-12-17 Select Company dropdown shown ONLY after super-admin password verification */}
+                {companyOptions.length > 0 ? (
+                  <View style={styles.inputGroup}>
+                    <Text style={styles.label}>
+                      Select Company <Text style={styles.requiredStar}>*</Text>
+                    </Text>
+                    <TouchableOpacity
+                      style={styles.inputWrapper}
+                      onPress={() => setCompanyPickerVisible(true)}
+                      disabled={loading}
+                      activeOpacity={0.75}>
+                      <Text style={styles.inputIcon}>🏢</Text>
+                      <Text
+                        style={[
+                          styles.textInput,
+                          !selectedCompany && styles.placeholderText,
+                        ]}
+                        numberOfLines={1}>
+                        {selectedCompany
+                          ? selectedCompany.code
+                            ? `[${selectedCompany.code}] ${selectedCompany.name}`
+                            : selectedCompany.name
+                          : 'Choose company to access...'}
+                      </Text>
+                      <Text style={styles.chevronText}>▾</Text>
+                    </TouchableOpacity>
+                  </View>
+                ) : null}
+                {/* end by jamshed ali - 2026-12-17 */}
+
                 <TouchableOpacity
                   style={[styles.actionBtn, loading && styles.btnDisabled]}
                   onPress={handleSignIn}
@@ -338,7 +429,13 @@ export default function LoginScreen() {
                       <Text style={styles.actionBtnText}> Signing in...</Text>
                     </View>
                   ) : (
-                    <Text style={styles.actionBtnText}>Sign In ➔</Text>
+                    <Text style={styles.actionBtnText}>
+                      {/* started by jamshed ali - 2026-12-17 dynamic button label during company step */}
+                      {companyOptions.length > 0
+                        ? 'Continue as Admin ➔'
+                        : 'Sign In ➔'}
+                      {/* end by jamshed ali - 2026-12-17 */}
+                    </Text>
                   )}
                 </TouchableOpacity>
 
@@ -641,6 +738,21 @@ export default function LoginScreen() {
         {/* </ScrollView>
       </KeyboardAvoidingView> */}
       </KeyboardAwareScrollView>
+
+      {/* started by jamshed ali - 2026-12-17 Company picker modal for super-admin */}
+      <PickerModal
+        visible={companyPickerVisible}
+        onClose={() => setCompanyPickerVisible(false)}
+        selectedValue={selectedCompany?.id}
+        title="Select Company (Super Admin)"
+        hideClear
+        options={companyOptions.map(c => ({
+          value: c.id,
+          label: c.code ? `[${c.code}] ${c.name}` : c.name,
+        }))}
+        onSelect={handleSelectCompany}
+      />
+      {/* end by jamshed ali - 2026-12-17 */}
     </View>
   );
 }
@@ -861,6 +973,16 @@ const styles = StyleSheet.create({
     color: '#0F172A',
     paddingVertical: 0,
   },
+  // started by jamshed ali - 2026-12-17 styles for super-admin Select Company dropdown
+  placeholderText: {
+    color: '#94A3B8',
+  },
+  chevronText: {
+    fontSize: 14,
+    color: '#64748B',
+    paddingLeft: 6,
+  },
+  // end by jamshed ali - 2026-12-17
   eyeBtn: {
     paddingHorizontal: 8,
     paddingVertical: 4,

@@ -1,10 +1,14 @@
 import client from './client';
 
 export const authApi = {
-  login: async (email, password) => {
-    const { data } = await client.post('/auth/login', { email, password });
-    return data; // { accessToken, user }
+  // started by jamshed ali - 2026-12-17 pass optional companyId for super-admin login
+  login: async (email, password, companyId) => {
+    const payload = { email, password };
+    if (companyId) payload.companyId = companyId;
+    const { data } = await client.post('/auth/login', payload);
+    return data; // { accessToken, user } or { requiresCompanySelection, companies }
   },
+  // end by jamshed ali - 2026-12-17
 
   signup: async (dto) => {
     const { data } = await client.post('/auth/signup', dto);

@@ -62,16 +62,22 @@ export function AuthProvider({ children }) {
     setOnUnauthorized(() => setUser(null));
   }, []);
 
-  const login = useCallback(async (email, password) => {
+  // started by jamshed ali - 2026-12-17 support two-step company selection for super-admin login
+  const login = useCallback(async (email, password, companyId) => {
     setError(null);
-    const { accessToken, user: loggedInUser } = await authApi.login(email, password);
+    const res = await authApi.login(email, password, companyId);
+    if (res?.requiresCompanySelection) {
+      return res;
+    }
+    const { accessToken, user: loggedInUser } = res;
     await AsyncStorage.multiSet([
       [STORAGE_KEYS.TOKEN, accessToken],
       [STORAGE_KEYS.USER, JSON.stringify(loggedInUser)],
     ]);
     setUser(loggedInUser);
-    return loggedInUser;
+    return res;
   }, []);
+  // end by jamshed ali - 2026-12-17
 
   const signup = useCallback(async (dto) => {
     setError(null);

@@ -1409,6 +1409,9 @@ export default function VendorBillDetailScreen({ route, navigation }) {
                                   visible: true,
                                   title: 'Select Product',
                                   relation: 'products',
+                                  // started by jamshed ali - 2026-12-17 only show Can be Purchased products on Vendor Bill
+                                  params: { canBePurchased: true },
+                                  // end by jamshed ali - 2026-12-17
                                   field: 'lineProduct',
                                   lineIndex: idx,
                                   selectedValue: l.productId,

@@ -41,7 +41,10 @@ export function isAdminUser(user) {
     user?.isAdmin ||
       user?.role === 'admin' ||
       user?.role === 'company_admin' ||
-      user?.userType === 'company_admin',
+      // started by jamshed ali - 2026-12-17 treat super_admin as full admin
+      user?.userType === 'company_admin' ||
+      user?.userType === 'super_admin',
+      // end by jamshed ali - 2026-12-17
   );
 }
 

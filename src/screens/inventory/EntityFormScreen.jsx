@@ -20,6 +20,9 @@ import ProductImageField from '../../components/ProductImageField';
 import ProductImage from '../../components/ProductImage';
 import ProductMoveHistoryModal from '../../components/ProductMoveHistoryModal';
 // code end by jamshed ali
+// started by jamshed ali - 2026-12-17 Odoo Product Invoicing tab (Receivables & Payables)
+import ProductInvoicingSection from '../../components/ProductInvoicingSection';
+// end by jamshed ali - 2026-12-17
 import { productsStockApi } from '../../api/stock';
 import { productImageApi } from '../../api/products';
 import {
@@ -103,6 +106,11 @@ export default function EntityFormScreen({ route, navigation }) {
             initial.parentNoneDisplay = 'None';
           }
           // code end by jamshed ali
+          // started by jamshed ali - 2026-12-17 keep loaded hsnCode taxLines for Product Invoicing tab
+          if (entityKey === 'products' || entityKey === 'product') {
+            initial.__hsnRecord = record.hsnCode || null;
+          }
+          // end by jamshed ali - 2026-12-17
           setValues(initial);
           setOnHandQuantity(initialOnHand);
         }
@@ -202,6 +210,11 @@ export default function EntityFormScreen({ route, navigation }) {
         // Only storable goods can be tracked; no tracking means no lot / serial.
         if (name === 'type' && val !== 'goods') next.tracking = 'none';
         if (next.tracking === 'none' || !next.tracking) next.lotNumber = null;
+        // started by jamshed ali - 2026-12-17 clear cached HSN taxLines when HSN code is cleared
+        if (name === 'hsnCodeId' && !val?.id) {
+          next.__hsnRecord = null;
+        }
+        // end by jamshed ali - 2026-12-17
       }
       if (name === 'companyType') {
         if (val === 'individual') {
@@ -903,6 +916,12 @@ export default function EntityFormScreen({ route, navigation }) {
               {renderFieldsWithSections(
                 visibleFields.filter(f => f.tab === activeTab),
               )}
+
+              {/* started by jamshed ali - 2026-12-17 Product Invoicing Receivables & Payables tax lines */}
+              {isProductForm && activeTab === 'invoicing' ? (
+                <ProductInvoicingSection values={values} />
+              ) : null}
+              {/* end by jamshed ali - 2026-12-17 */}
             </View>
           </>
         ) : null}
